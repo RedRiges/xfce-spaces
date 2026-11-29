@@ -29,7 +29,7 @@ sh install.sh
 Установите зависимости сборки, если их ещё нет. Команды выполняются из каталога проекта.
 
 ```sh
-sudo xbps-install -S base-devel pkg-config gtk+3-devel libX11-devel libxfce4windowing-devel
+sudo xbps-install -S base-devel pkg-config gtk+3-devel libX11-devel libwnck-devel libxfce4windowing-devel
 make
 make test
 ```

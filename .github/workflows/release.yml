@@ -3,6 +3,15 @@ name: Void x86_64 release
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to build
+        required: true
+        type: string
+
+env:
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
 
 permissions:
   contents: write
@@ -16,6 +25,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: refs/tags/${{ env.RELEASE_TAG }}
 
       - name: Build and test on Void x86_64
         run: |
@@ -26,7 +36,7 @@ jobs:
             ghcr.io/void-linux/void-glibc-full:latest sh -eu -c '
               xbps-install -Sy xbps
               xbps-install -Syu
-              xbps-install -y base-devel pkg-config gtk+3-devel libX11-devel libxfce4windowing-devel
+              xbps-install -y base-devel pkg-config gtk+3-devel libX11-devel libwnck-devel libxfce4windowing-devel
               mkdir /tmp/xfce-spaces-build
               cp -a /source/. /tmp/xfce-spaces-build/
               cd /tmp/xfce-spaces-build
@@ -47,6 +57,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" \
+          gh release create "$RELEASE_TAG" \
             "$RUNNER_TEMP/xfce-spaces-void-x86_64.tar.gz" \
             --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
