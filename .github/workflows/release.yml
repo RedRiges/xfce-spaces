@@ -1,4 +1,4 @@
-name: Void x86_64 release
+name: Void x86_64 package
 
 on:
   push:
@@ -27,10 +27,11 @@ jobs:
           persist-credentials: false
           ref: refs/tags/${{ env.RELEASE_TAG }}
 
-      - name: Build and test on Void x86_64
+      - name: Build and test the XBPS package
         run: |
-          mkdir -p "$RUNNER_TEMP/xfce-spaces-release/xfce-spaces-void-x86_64"
+          mkdir -p "$RUNNER_TEMP/xfce-spaces-release"
           docker run --rm --platform linux/amd64 \
+            -e RELEASE_TAG \
             --mount "type=bind,source=$GITHUB_WORKSPACE,target=/source,readonly" \
             --mount "type=bind,source=$RUNNER_TEMP/xfce-spaces-release,target=/release" \
             ghcr.io/void-linux/void-glibc-full:latest sh -eu -c '
@@ -42,21 +43,81 @@ jobs:
               cd /tmp/xfce-spaces-build
               make
               make test
-              ./xfce-spaces --version
-              bundle=/release/xfce-spaces-void-x86_64
-              install -m 755 xfce-spaces "$bundle/"
-              install -m 644 install.sh config.ini xfce-spaces.desktop LICENSE "$bundle/"
-              DESTDIR=/tmp/xfce-spaces-install sh "$bundle/install.sh"
-              "/tmp/xfce-spaces-install$HOME/.local/bin/xfce-spaces" --version
-              test -f "/tmp/xfce-spaces-install${XDG_CONFIG_HOME:-$HOME/.config}/autostart/xfce-spaces.desktop"
+              version=${RELEASE_TAG#v}
+              test "$(./xfce-spaces --version)" = "xfce-spaces $version"
+              package_root=$(mktemp -d)
+              make install DESTDIR="$package_root"
+              install -Dm644 LICENSE "$package_root/usr/share/licenses/xfce-spaces/LICENSE"
+              cd /release
+              xbps-create -A x86_64 -n "xfce-spaces-${version}_1" \
+                -s "Dynamic workspaces for Xfwm4" \
+                -H "https://github.com/RedRiges/xfce-spaces" -l GPL-3.0-only \
+                -D "gtk+3>=3.24 libglib>=2.66 libX11>=1.6 libxfce4windowing>=4.20" "$package_root"
             '
-          tar -C "$RUNNER_TEMP/xfce-spaces-release" -czf \
-            "$RUNNER_TEMP/xfce-spaces-void-x86_64.tar.gz" xfce-spaces-void-x86_64
+
+      - name: Sign the XBPS repository
+        env:
+          XBPS_SIGNING_KEY: ${{ secrets.XBPS_SIGNING_KEY }}
+        run: |
+          test -n "$XBPS_SIGNING_KEY"
+          umask 077
+          key=$(mktemp "$RUNNER_TEMP/xfce-spaces-signing.XXXXXX")
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$XBPS_SIGNING_KEY" > "$key"
+          docker run --rm --platform linux/amd64 \
+            --mount "type=bind,source=$key,target=/signing-key,readonly" \
+            --mount "type=bind,source=$RUNNER_TEMP/xfce-spaces-release,target=/release" \
+            ghcr.io/void-linux/void-glibc-full:latest sh -eu -c '
+              xbps-rindex -a /release/*.xbps
+              xbps-rindex --privkey /signing-key --sign --signedby RedRiges/xfce-spaces /release
+              xbps-rindex --privkey /signing-key --sign-pkg /release/*.xbps
+            '
+
+      - name: Verify XBPS upgrade and removal
+        run: |
+          docker run --rm --platform linux/amd64 -e RELEASE_TAG \
+            --mount "type=bind,source=$RUNNER_TEMP/xfce-spaces-release,target=/release,readonly" \
+            ghcr.io/void-linux/void-glibc-full:latest sh -eu -c '
+              xbps-install -Sy xbps
+              xbps-install -Syu
+              previous_repo=$(mktemp -d)
+              previous_root=$(mktemp -d)
+              mkdir -p "$previous_root/usr/share/doc/xfce-spaces"
+              printf "Test package\n" > "$previous_root/usr/share/doc/xfce-spaces/config.ini"
+              cd "$previous_repo"
+              xbps-create -A x86_64 -n xfce-spaces-0.0.0_1 \
+                -s "XBPS upgrade test fixture" "$previous_root"
+              xbps-rindex -a "$previous_repo"/*.xbps
+              xbps-install -y --repository="$previous_repo" xfce-spaces
+              test "$(xbps-query -p pkgver xfce-spaces)" = xfce-spaces-0.0.0_1
+              xbps-install -yu --repository=/release xfce-spaces
+              test "$(xbps-query -p pkgver xfce-spaces)" = "xfce-spaces-${RELEASE_TAG#v}_1"
+              test "$(xfce-spaces --version)" = "xfce-spaces ${RELEASE_TAG#v}"
+              test -f /etc/xdg/autostart/xfce-spaces.desktop
+              xbps-remove -y xfce-spaces
+              test ! -e /usr/bin/xfce-spaces
+              test ! -e /etc/xdg/autostart/xfce-spaces.desktop
+            '
 
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          release_dir="$RUNNER_TEMP/xfce-spaces-release"
           gh release create "$RELEASE_TAG" \
-            "$RUNNER_TEMP/xfce-spaces-void-x86_64.tar.gz" \
+            "$release_dir/"*.xbps "$release_dir/"*.xbps.sig* "$release_dir/x86_64-repodata" \
             --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
+
+      - name: Verify installation from GitHub Releases
+        run: |
+          docker run --rm --platform linux/amd64 -e RELEASE_TAG \
+            -e "REPOSITORY_URL=https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG" \
+            ghcr.io/void-linux/void-glibc-full:latest sh -eu -c '
+              xbps-install -Sy xbps
+              xbps-install -Syu
+              mkdir -p /etc/xbps.d
+              printf "repository=%s\n" "$REPOSITORY_URL" > /etc/xbps.d/20-xfce-spaces.conf
+              xbps-install -Sy xfce-spaces
+              test "$(xbps-query -p pkgver xfce-spaces)" = "xfce-spaces-${RELEASE_TAG#v}_1"
+              xfce-spaces --version
+            '

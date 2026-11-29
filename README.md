@@ -10,19 +10,25 @@
 
 WorkspaceOverview считывает список и порядок столов Xfwm4 и показывает временные столы в общей полосе. Щелчок по заголовку стола переключает на него, а щелчок по карточке окна активирует окно. За циклический переход по столам отвечают настройки Xfwm4.
 
-## Установка готового бинарника на Void x86_64 (glibc)
+## Установка на Void x86_64 (glibc)
 
-В [GitHub Releases](https://github.com/RedRiges/xfce-spaces/releases/latest) доступен архив с демоном, конфигурацией и записью автозапуска. Установщик запускается от обычного пользователя.
+Подключите подписанный репозиторий XBPS. Пакеты, подписи и индекс публикуются в [GitHub Releases](https://github.com/RedRiges/xfce-spaces/releases/latest).
 
 ```sh
-sudo xbps-install -S curl gtk+3 libX11 libxfce4windowing
-curl -fLO https://github.com/RedRiges/xfce-spaces/releases/latest/download/xfce-spaces-void-x86_64.tar.gz
-tar -xzf xfce-spaces-void-x86_64.tar.gz
-cd xfce-spaces-void-x86_64
-sh install.sh
+sudo mkdir -p /etc/xbps.d
+printf '%s\n' 'repository=https://github.com/RedRiges/xfce-spaces/releases/latest/download' |
+  sudo tee /etc/xbps.d/20-xfce-spaces.conf
+sudo xbps-install -S xfce-spaces
 ```
 
-Демон запустится при следующем входе в Xfce. Чтобы проверить текущую сессию, выполни `~/.local/bin/xfce-spaces --check`.
+При первой установке XBPS предложит импортировать ключ подписи `RedRiges/xfce-spaces`.
+
+- Обновление через `sudo xbps-install -Su xfce-spaces`.
+- Удаление через `sudo xbps-remove xfce-spaces`.
+
+XBPS устанавливает демон в `/usr/bin` и добавляет запись автозапуска в `/etc/xdg/autostart`. Демон запустится при следующем входе в Xfce. Для проверки текущей сессии выполните `xfce-spaces --check`.
+
+Образец настроек находится в `/usr/share/doc/xfce-spaces/config.ini`. Чтобы изменить настройки, скопируйте его в `~/.config/xfce-spaces/config.ini` или используйте каталог `$XDG_CONFIG_HOME`, если он задан. Параметр `fullscreen=false` отключает временные полноэкранные столы при следующем запуске демона.
 
 ## Сборка на Void Linux
 
@@ -41,15 +47,7 @@ make test
 ./xfce-spaces
 ```
 
-`--check` проверяет конфигурацию и доступность Xfwm4. Для установки и автозапуска при следующем входе выполните `make install` от обычного пользователя.
-
-| Файл | Назначение |
-| --- | --- |
-| `~/.local/bin/xfce-spaces` | Исполняемый файл |
-| `~/.config/xfce-spaces/config.ini` | Настройки |
-| `~/.config/autostart/xfce-spaces.desktop` | Автозапуск в Xfce |
-
-Если задан `XDG_CONFIG_HOME`, конфигурация и запись автозапуска устанавливаются туда. При повторной установке сохраняется существующий `config.ini`. Параметр `fullscreen=false` в секции `[workspaces]` отключает создание временных столов. Изменения вступают в силу при следующем запуске демона. Автозапуск можно отключить в настройках сеанса Xfce.
+`--check` проверяет конфигурацию и доступность Xfwm4.
 
 ## Проверка в сеансе X11
 

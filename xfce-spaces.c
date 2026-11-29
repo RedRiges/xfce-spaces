@@ -716,7 +716,7 @@ main(int argc, char **argv)
         return 1;
     }
     if (version) {
-        g_print("xfce-spaces 0.1.1\n");
+        g_print("xfce-spaces 0.1.2\n");
         return 0;
     }
     gboolean optional_config = !config_path;

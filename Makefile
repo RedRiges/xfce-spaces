@@ -2,7 +2,6 @@ PKG_CONFIG ?= pkg-config
 CFLAGS ?= -O2 -g
 WARNINGS = -std=c11 -Wall -Wextra -Wpedantic
 GTK_DEPS = glib-2.0 gdk-x11-3.0 x11 libxfce4windowing-0 libxfce4windowing-x11-0
-CONFIG_DIR = $(if $(XDG_CONFIG_HOME),$(XDG_CONFIG_HOME),$(HOME)/.config)
 
 .PHONY: all check-deps test install clean
 
@@ -23,7 +22,9 @@ test: test-layout
 	./test-layout
 
 install: xfce-spaces
-	DESTDIR="$(DESTDIR)" XDG_CONFIG_HOME="$(CONFIG_DIR)" sh ./install.sh
+	install -Dm755 xfce-spaces "$(DESTDIR)/usr/bin/xfce-spaces"
+	install -Dm644 xfce-spaces.desktop "$(DESTDIR)/etc/xdg/autostart/xfce-spaces.desktop"
+	install -Dm644 config.ini "$(DESTDIR)/usr/share/doc/xfce-spaces/config.ini"
 
 clean:
 	rm -f xfce-spaces test-layout
