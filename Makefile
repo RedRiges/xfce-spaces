@@ -1,14 +1,14 @@
 PKG_CONFIG ?= pkg-config
 CFLAGS ?= -O2 -g
 WARNINGS = -std=c11 -Wall -Wextra -Wpedantic
-GTK_DEPS = glib-2.0 gdk-x11-3.0 x11 libxfce4windowing-0 libxfce4windowing-x11-0
+GTK_DEPS = glib-2.0 gdk-x11-3.0 x11
 
 .PHONY: all check-deps test install clean
 
 all: xfce-spaces
 
 check-deps:
-	@$(PKG_CONFIG) --print-errors --exists $(GTK_DEPS) 'libxfce4windowing-x11-0 >= 4.20'
+	@$(PKG_CONFIG) --print-errors --exists $(GTK_DEPS)
 
 xfce-spaces: xfce-spaces.c layout.c layout.h | check-deps
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $$($(PKG_CONFIG) --cflags $(GTK_DEPS)) \

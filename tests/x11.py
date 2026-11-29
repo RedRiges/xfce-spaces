@@ -73,6 +73,18 @@ def open_window(name):
     return window
 
 
+def exercise_without_stacking(window):
+    wait("Daemon ready for a window missing from the stacking list", lambda: desktops() == (2, 0))
+    request(window, "_NET_WM_STATE", 1, atom("_NET_WM_STATE_MAXIMIZED_HORZ"),
+            atom("_NET_WM_STATE_MAXIMIZED_VERT"))
+    wait("Managed window is isolated even without a stacking list",
+         lambda: desktops() == (3, 2) and workspace(window) == 2)
+    window.destroy()
+    connection.flush()
+    wait("Closing the window removes its temporary desktop",
+         lambda: desktops()[0] == 2 and not property_values(root, "_NET_CLIENT_LIST"))
+
+
 def exercise():
     wait("Two permanent desktops at startup", lambda: desktops()[0] == 2)
     request(root, "_NET_CURRENT_DESKTOP", 0)
@@ -145,10 +157,21 @@ with tempfile.TemporaryFile() as log:
     daemon = None
     try:
         wait("Xfwm4 ready", lambda: first(root, "_NET_SUPPORTING_WM_CHECK"))
+        request(root, "_NET_NUMBER_OF_DESKTOPS", 4)
+        wait("Xfwm4 starts with four desktops", lambda: desktops()[0] == 4)
+        request(root, "_NET_CURRENT_DESKTOP", 0)
+        wait("First desktop selected", lambda: desktops()[1] == 0)
+        unstacked = open_window("Managed window without a stacking entry")
+        wait("Window present in the managed list",
+             lambda: unstacked.id in property_values(root, "_NET_CLIENT_LIST")
+             and first(root, "_NET_ACTIVE_WINDOW") == unstacked.id)
+        root.delete_property(atom("_NET_CLIENT_LIST_STACKING"))
+        connection.sync()
         daemon = subprocess.Popen(
             ["./xfce-spaces"], stdout=log, stderr=log,
             env={**os.environ, "G_DEBUG": "fatal-warnings"},
         )
+        exercise_without_stacking(unstacked)
         exercise()
     except Exception:
         log.seek(0)

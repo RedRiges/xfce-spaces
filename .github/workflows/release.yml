@@ -44,7 +44,7 @@ jobs:
             ghcr.io/void-linux/void-glibc-full:latest sh -eu -c '
               xbps-install -Sy xbps
               xbps-install -Syu
-              xbps-install -y base-devel pkg-config gtk+3-devel libX11-devel libwnck-devel libxfce4windowing-devel
+              xbps-install -y base-devel pkg-config gtk+3-devel libX11-devel
               mkdir /tmp/xfce-spaces-build
               cp -a /source/. /tmp/xfce-spaces-build/
               cd /tmp/xfce-spaces-build
@@ -59,7 +59,7 @@ jobs:
               xbps-create -A x86_64 -n "xfce-spaces-${version}_1" \
                 -s "Dynamic workspaces for Xfwm4" \
                 -H "https://github.com/RedRiges/xfce-spaces" -l GPL-3.0-only \
-                -D "gtk+3>=3.24 glib>=2.86.0_1 libX11>=1.6 libxfce4windowing>=4.20" "$package_root"
+                -D "gtk+3>=3.24 glib>=2.86.0_1 libX11>=1.6" "$package_root"
             '
 
       - name: Sign the XBPS repository
