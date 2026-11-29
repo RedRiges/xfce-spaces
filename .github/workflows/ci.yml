@@ -1,0 +1,32 @@
+name: Linux CI
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: Build and test (Debian 13)
+    runs-on: ubuntu-24.04
+    container: debian:trixie-slim
+    timeout-minutes: 10
+
+    steps:
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential ca-certificates git libgtk-3-dev libx11-dev \
+            libxfce4windowing-0-dev pkg-config
+
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build
+        run: make
+
+      - name: Run tests
+        run: make test
