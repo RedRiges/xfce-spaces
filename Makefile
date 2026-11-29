@@ -1,7 +1,7 @@
 PKG_CONFIG ?= pkg-config
 CFLAGS ?= -O2 -g
 WARNINGS = -std=c11 -Wall -Wextra -Wpedantic
-GTK_DEPS = glib-2.0 gdk-x11-3.0 x11 libxfce4windowing-x11-0
+GTK_DEPS = glib-2.0 gdk-x11-3.0 x11 libxfce4windowing-0 libxfce4windowing-x11-0
 CONFIG_DIR = $(if $(XDG_CONFIG_HOME),$(XDG_CONFIG_HOME),$(HOME)/.config)
 
 .PHONY: all check-deps test install clean
