@@ -23,12 +23,7 @@ test: test-layout
 	./test-layout
 
 install: xfce-spaces
-	install -d "$(DESTDIR)$(HOME)/.local/bin" "$(DESTDIR)$(CONFIG_DIR)/xfce-spaces" "$(DESTDIR)$(CONFIG_DIR)/autostart"
-	install -m 755 xfce-spaces "$(DESTDIR)$(HOME)/.local/bin/xfce-spaces"
-	@test -e "$(DESTDIR)$(CONFIG_DIR)/xfce-spaces/config.ini" || \
-		test -L "$(DESTDIR)$(CONFIG_DIR)/xfce-spaces/config.ini" || \
-		install -m 644 config.ini "$(DESTDIR)$(CONFIG_DIR)/xfce-spaces/config.ini"
-	install -m 644 xfce-spaces.desktop "$(DESTDIR)$(CONFIG_DIR)/autostart/xfce-spaces.desktop"
+	DESTDIR="$(DESTDIR)" XDG_CONFIG_HOME="$(CONFIG_DIR)" sh ./install.sh
 
 clean:
 	rm -f xfce-spaces test-layout

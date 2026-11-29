@@ -1,0 +1,52 @@
+name: Void x86_64 release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build and test on Void x86_64
+        run: |
+          mkdir -p "$RUNNER_TEMP/xfce-spaces-release/xfce-spaces-void-x86_64"
+          docker run --rm --platform linux/amd64 \
+            --mount "type=bind,source=$GITHUB_WORKSPACE,target=/source,readonly" \
+            --mount "type=bind,source=$RUNNER_TEMP/xfce-spaces-release,target=/release" \
+            ghcr.io/void-linux/void-glibc-full:latest sh -eu -c '
+              xbps-install -Sy xbps
+              xbps-install -Syu
+              xbps-install -y base-devel pkg-config gtk+3-devel libX11-devel libxfce4windowing-devel
+              mkdir /tmp/xfce-spaces-build
+              cp -a /source/. /tmp/xfce-spaces-build/
+              cd /tmp/xfce-spaces-build
+              make
+              make test
+              ./xfce-spaces --version
+              bundle=/release/xfce-spaces-void-x86_64
+              install -m 755 xfce-spaces "$bundle/"
+              install -m 644 install.sh config.ini xfce-spaces.desktop LICENSE "$bundle/"
+              DESTDIR=/tmp/xfce-spaces-install sh "$bundle/install.sh"
+              "/tmp/xfce-spaces-install$HOME/.local/bin/xfce-spaces" --version
+              test -f "/tmp/xfce-spaces-install${XDG_CONFIG_HOME:-$HOME/.config}/autostart/xfce-spaces.desktop"
+            '
+          tar -C "$RUNNER_TEMP/xfce-spaces-release" -czf \
+            "$RUNNER_TEMP/xfce-spaces-void-x86_64.tar.gz" xfce-spaces-void-x86_64
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            "$RUNNER_TEMP/xfce-spaces-void-x86_64.tar.gz" \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes

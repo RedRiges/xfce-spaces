@@ -10,6 +10,20 @@
 
 WorkspaceOverview считывает список и порядок столов Xfwm4 и показывает временные столы в общей полосе. Щелчок по заголовку стола переключает на него, а щелчок по карточке окна активирует окно. За циклический переход по столам отвечают настройки Xfwm4.
 
+## Установка готового бинарника на Void x86_64 (glibc)
+
+В [GitHub Releases](https://github.com/RedRiges/xfce-spaces/releases/latest) доступен архив с демоном, конфигурацией и записью автозапуска. Установщик запускается от обычного пользователя.
+
+```sh
+sudo xbps-install -S curl gtk+3 libX11 libxfce4windowing
+curl -fLO https://github.com/RedRiges/xfce-spaces/releases/latest/download/xfce-spaces-void-x86_64.tar.gz
+tar -xzf xfce-spaces-void-x86_64.tar.gz
+cd xfce-spaces-void-x86_64
+sh install.sh
+```
+
+Демон запустится при следующем входе в Xfce. Чтобы проверить текущую сессию, выполни `~/.local/bin/xfce-spaces --check`.
+
 ## Сборка на Void Linux
 
 Установите зависимости сборки, если их ещё нет. Команды выполняются из каталога проекта.
