@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=xfce-spaces
+Comment=Organize workspaces by application
+Exec=/bin/sh -c "exec ~/.local/bin/xfce-spaces"
+Terminal=false
+OnlyShowIn=XFCE;
