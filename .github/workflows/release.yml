@@ -52,7 +52,7 @@ jobs:
               xbps-create -A x86_64 -n "xfce-spaces-${version}_1" \
                 -s "Dynamic workspaces for Xfwm4" \
                 -H "https://github.com/RedRiges/xfce-spaces" -l GPL-3.0-only \
-                -D "gtk+3>=3.24 libglib>=2.66 libX11>=1.6 libxfce4windowing>=4.20" "$package_root"
+                -D "gtk+3>=3.24 glib>=2.86.0_1 libX11>=1.6 libxfce4windowing>=4.20" "$package_root"
             '
 
       - name: Sign the XBPS repository
