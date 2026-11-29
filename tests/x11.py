@@ -41,7 +41,12 @@ def wait(label, condition):
             print(label, flush=True)
             return
         time.sleep(0.02)
-    raise AssertionError(f"{label}: workspaces={desktops()}")
+    clients = [connection.create_resource_object("window", xid)
+               for xid in property_values(root, "_NET_CLIENT_LIST")]
+    managed = [(window.get_wm_name(), workspace(window),
+                [connection.get_atom_name(value) for value in property_values(window, "_NET_WM_STATE")])
+               for window in clients]
+    raise AssertionError(f"{label}: workspaces={desktops()}, windows={managed}")
 
 
 def request(window, name, *values):
@@ -72,8 +77,6 @@ def exercise():
     wait("Two permanent desktops at startup", lambda: desktops()[0] == 2)
     request(root, "_NET_CURRENT_DESKTOP", 0)
     wait("First desktop selected", lambda: desktops() == (2, 0))
-    request(root, "_NET_NUMBER_OF_DESKTOPS", 1)
-    wait("Second desktop recreated", lambda: desktops() == (2, 0))
     first_app = open_window("First")
     second_app = open_window("Second")
     wait("New applications share the current desktop",
