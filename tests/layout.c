@@ -63,9 +63,10 @@ new_windows_share_current_desktop(void)
     const SpaceWindow windows[] = {
         { .xid = 1, .workspace = 0 },
         { .xid = 2, .workspace = 1 },
-        { .xid = 3, .workspace = 1, .place_on_current = TRUE },
-        { .xid = 4, .workspace = 0, .place_on_current = TRUE },
+        { .xid = 3, .workspace = 1, .new_window = TRUE },
+        { .xid = 4, .workspace = 1, .new_window = TRUE },
         { .xid = 5, .workspace = 0, .parent = 2 },
+        { .xid = 6, .workspace = 0, .new_window = TRUE },
     };
     SpacePlan *result = plan(order, &next, windows, G_N_ELEMENTS(windows), 1, 2);
     g_assert_cmpuint(result->order->len, ==, 2);
@@ -75,6 +76,7 @@ new_windows_share_current_desktop(void)
     assert_placement(result, 2, 1);
     assert_placement(result, 3, 1);
     assert_placement(result, 4, 1);
+    assert_placement(result, 5, 0);
     g_assert_cmpint(result->active, ==, 1);
     space_plan_free(result);
 }
@@ -132,7 +134,7 @@ open_while_on_temporary_desktop(void)
     g_autoptr(GArray) order = order_new(3, &next);
     const SpaceWindow windows[] = {
         { .xid = 20, .workspace = 2, .temporary_mode = TRUE, .return_to = 1, .temporary = 3 },
-        { .xid = 21, .workspace = 2, .place_on_current = TRUE },
+        { .xid = 21, .workspace = 2, .new_window = TRUE },
         { .xid = 22, .workspace = 2 },
     };
     SpacePlan *result = plan(order, &next, windows, G_N_ELEMENTS(windows), 2, 21);

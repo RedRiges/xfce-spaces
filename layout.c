@@ -124,8 +124,9 @@ space_plan_new(const GArray *order, const GArray *windows, guint current, gulong
             .target = space_at(order, window->workspace),
         };
         if (destination.target) {
-            if (window->place_on_current)
-                destination.target = current_home;
+            /* Xfwm4 chooses the workspace at map time, before the user can switch. */
+            if (window->new_window)
+                destination.target = permanent_home(origins, destination.target);
             if (is_permanent(window->return_to))
                 destination.target = window->return_to;
 

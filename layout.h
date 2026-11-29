@@ -12,7 +12,7 @@ typedef struct {
     gulong xid;
     gulong parent;
     gint workspace;
-    gboolean place_on_current;
+    gboolean new_window;
     gboolean temporary_mode;
     SpaceId return_to;
     SpaceId temporary;

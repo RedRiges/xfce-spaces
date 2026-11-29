@@ -307,7 +307,7 @@ snapshot(Session *session)
             .xid = client->xid,
             .parent = client->parent,
             .workspace = is_desktop_or_panel(client) ? -1 : window_workspace(session, client->xid),
-            .place_on_current = application && !client->placed,
+            .new_window = application && !client->placed,
             .temporary_mode = application && client->mode && !client->inherited_mode,
             .return_to = client->return_to,
             .temporary = client->temporary,
