@@ -9,15 +9,22 @@ on:
         description: Existing release tag to build
         required: true
         type: string
+      verify_only:
+        description: Verify a published package without rebuilding it
+        type: boolean
+        default: false
 
 env:
   RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   release:
+    if: ${{ !inputs.verify_only }}
+    permissions:
+      contents: write
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -108,6 +115,12 @@ jobs:
             "$release_dir/"*.xbps "$release_dir/"*.xbps.sig* "$release_dir/x86_64-repodata" \
             --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
 
+  verify:
+    needs: release
+    if: ${{ !cancelled() && (needs.release.result == 'success' || inputs.verify_only) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
       - name: Verify installation from GitHub Releases
         run: |
           docker run --rm --platform linux/amd64 -e RELEASE_TAG \
@@ -117,7 +130,7 @@ jobs:
               xbps-install -Syu
               mkdir -p /etc/xbps.d
               printf "repository=%s\n" "$REPOSITORY_URL" > /etc/xbps.d/20-xfce-spaces.conf
-              xbps-install -Sy xfce-spaces
+              printf "y\n" | xbps-install -Sy xfce-spaces
               test "$(xbps-query -p pkgver xfce-spaces)" = "xfce-spaces-${RELEASE_TAG#v}_1"
               xfce-spaces --version
             '

@@ -21,7 +21,7 @@ printf '%s\n' 'repository=https://github.com/RedRiges/xfce-spaces/releases/lates
 sudo xbps-install -S xfce-spaces
 ```
 
-При первой установке XBPS предложит импортировать ключ подписи `RedRiges/xfce-spaces`.
+При первой установке XBPS предложит импортировать ключ подписи `RedRiges/xfce-spaces`. Сверьте отпечаток `2d:a6:44:94:54:74:a2:00:94:7c:67:53:e3:8b:d5:3a`.
 
 - Обновление через `sudo xbps-install -Su xfce-spaces`.
 - Удаление через `sudo xbps-remove xfce-spaces`.
