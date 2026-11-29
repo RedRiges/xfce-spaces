@@ -2,12 +2,12 @@
 
 static SpacePlan *
 plan(const GArray *order, SpaceId *next, const SpaceWindow *windows, guint count,
-     guint current, gulong focused, gboolean preserve_empty)
+     guint current, gulong focused)
 {
     g_autoptr(GArray) rows = g_array_sized_new(FALSE, FALSE, sizeof(SpaceWindow), count);
     if (count)
         g_array_append_vals(rows, windows, count);
-    return space_plan_new(order, rows, current, focused, preserve_empty, next);
+    return space_plan_new(order, rows, current, focused, next);
 }
 
 static GArray *
@@ -31,172 +31,174 @@ assert_placement(const SpacePlan *result, guint index, gint expected)
 }
 
 static void
-firefox_profiles(void)
+assert_permanent_order(const SpacePlan *result, const GArray *before)
 {
-    g_autofree gchar *work = space_application_key("firefox", "Navigator", 100, 4);
-    g_autofree gchar *work_new = space_application_key("Firefox", "Navigator", 100, 5);
-    g_autofree gchar *personal = space_application_key("firefox", "Navigator", 101, 6);
-    g_assert_cmpstr(work, ==, work_new);
-    g_assert_cmpstr(work, !=, personal);
+    for (guint i = 0; i < PERMANENT_WORKSPACES; ++i)
+        g_assert_cmpuint(g_array_index(result->order, SpaceId, i), ==,
+                         g_array_index(before, SpaceId, i));
+}
 
+static void
+empty_session_has_two_desktops(void)
+{
     SpaceId next = 0;
     g_autoptr(GArray) order = order_new(1, &next);
-    SpaceWindow windows[] = {
-        { .xid = 4, .workspace = 0, .application = work },
-        { .xid = 5, .workspace = 0, .application = work_new, .needs_placement = TRUE },
-        { .xid = 6, .workspace = 0, .application = personal, .needs_placement = TRUE },
-    };
-    SpacePlan *result = plan(order, &next, windows, G_N_ELEMENTS(windows), 0, 6, FALSE);
+    SpacePlan *result = plan(order, &next, NULL, 0, 0, 0);
     g_assert_cmpuint(result->order->len, ==, 2);
-    assert_placement(result, 0, 0);
-    assert_placement(result, 1, 0);
-    assert_placement(result, 2, 1);
-    g_assert_cmpint(result->active, ==, 1);
-    g_assert_cmpuint(result->restore_focus, ==, 6);
+    g_assert_cmpint(result->active, ==, 0);
+
+    SpacePlan *settled = plan(result->order, &next, NULL, 0, 1, 0);
+    g_assert_cmpuint(settled->order->len, ==, 2);
+    g_assert_cmpint(settled->active, ==, 1);
+    assert_permanent_order(settled, result->order);
+    space_plan_free(settled);
     space_plan_free(result);
 }
 
 static void
-background_window_and_dialog(void)
+new_windows_share_current_desktop(void)
 {
     SpaceId next = 0;
-    g_autoptr(GArray) order = order_new(1, &next);
+    g_autoptr(GArray) order = order_new(2, &next);
     const SpaceWindow windows[] = {
-        { .xid = 1, .workspace = 0, .application = "terminal" },
-        { .xid = 3, .workspace = 0, .parent = 4, .needs_placement = TRUE },
-        { .xid = 4, .workspace = 0, .parent = 2, .needs_placement = TRUE },
-        { .xid = 2, .workspace = 0, .application = "editor", .needs_placement = TRUE },
+        { .xid = 1, .workspace = 0 },
+        { .xid = 2, .workspace = 1 },
+        { .xid = 3, .workspace = 1, .place_on_current = TRUE },
+        { .xid = 4, .workspace = 0, .place_on_current = TRUE },
+        { .xid = 5, .workspace = 0, .parent = 2 },
     };
-    SpacePlan *result = plan(order, &next, windows, G_N_ELEMENTS(windows), 0, 1, FALSE);
+    SpacePlan *result = plan(order, &next, windows, G_N_ELEMENTS(windows), 1, 2);
     g_assert_cmpuint(result->order->len, ==, 2);
+    assert_permanent_order(result, order);
     assert_placement(result, 0, 0);
     assert_placement(result, 1, 1);
     assert_placement(result, 2, 1);
     assert_placement(result, 3, 1);
-    g_assert_cmpint(result->active, ==, 0);
-    g_assert_cmpuint(result->restore_focus, ==, 0);
+    assert_placement(result, 4, 1);
+    g_assert_cmpint(result->active, ==, 1);
     space_plan_free(result);
 }
 
 static void
-fullscreen_round_trip(void)
-{
-    SpaceId next = 0;
-    g_autoptr(GArray) order = order_new(3, &next);
-    SpaceWindow windows[] = {
-        { .xid = 10, .workspace = 0, .application = "terminal" },
-        { .xid = 11, .workspace = 1, .application = "firefox", .fullscreen = TRUE },
-        { .xid = 12, .workspace = 2, .application = "editor" },
-    };
-    SpacePlan *entered = plan(order, &next, windows, G_N_ELEMENTS(windows), 1, 11, FALSE);
-    g_assert_cmpuint(entered->order->len, ==, 4);
-    g_assert_cmpint(entered->active, ==, 2);
-    assert_placement(entered, 1, 2);
-    assert_placement(entered, 2, 3);
-    SpacePlacement video = placement(entered, 1);
-    g_assert_cmpuint(video.return_to, ==, g_array_index(order, SpaceId, 1));
-    g_assert_cmpuint(video.temporary, ==, g_array_index(entered->order, SpaceId, 2));
-
-    windows[1].workspace = 2;
-    windows[1].return_to = video.return_to;
-    windows[1].temporary = video.temporary;
-    windows[1].fullscreen = FALSE;
-    windows[2].workspace = 3;
-    SpacePlan *exited = plan(entered->order, &next, windows, G_N_ELEMENTS(windows), 2, 11, FALSE);
-    SpacePlan *background = plan(entered->order, &next, windows, G_N_ELEMENTS(windows), 3, 12, FALSE);
-    g_assert_cmpuint(exited->order->len, ==, 3);
-    g_assert_cmpint(exited->active, ==, 1);
-    g_assert_cmpint(background->active, ==, 2);
-    g_assert_cmpuint(background->restore_focus, ==, 12);
-    assert_placement(exited, 1, 1);
-    assert_placement(exited, 2, 2);
-    g_assert_cmpuint(placement(exited, 1).temporary, ==, 0);
-    for (guint i = 0; i < order->len; ++i)
-        g_assert_cmpuint(g_array_index(exited->order, SpaceId, i), ==, g_array_index(order, SpaceId, i));
-    space_plan_free(background);
-    space_plan_free(exited);
-    space_plan_free(entered);
-}
-
-static void
-same_app_while_fullscreen(void)
+temporary_mode_round_trip(void)
 {
     SpaceId next = 0;
     g_autoptr(GArray) order = order_new(2, &next);
     SpaceWindow windows[] = {
-        { .xid = 20, .workspace = 1, .application = "firefox", .fullscreen = TRUE,
-          .return_to = 1, .temporary = 2 },
-        { .xid = 21, .workspace = 1, .application = "firefox", .needs_placement = TRUE },
+        { .xid = 10, .workspace = 0, .temporary_mode = TRUE },
+        { .xid = 11, .workspace = 1 },
+        { .xid = 12, .workspace = 0, .parent = 10 },
     };
-    SpacePlan *result = plan(order, &next, windows, G_N_ELEMENTS(windows), 1, 21, FALSE);
-    g_assert_cmpuint(result->order->len, ==, 2);
-    assert_placement(result, 0, 1);
-    assert_placement(result, 1, 0);
-    g_assert_cmpint(result->active, ==, 0);
-    space_plan_free(result);
+    SpacePlan *entered = plan(order, &next, windows, G_N_ELEMENTS(windows), 0, 10);
+    g_assert_cmpuint(entered->order->len, ==, 3);
+    assert_permanent_order(entered, order);
+    g_assert_cmpint(entered->active, ==, 2);
+    g_assert_cmpuint(entered->restore_focus, ==, 10);
+    assert_placement(entered, 0, 2);
+    assert_placement(entered, 1, 1);
+    assert_placement(entered, 2, 2);
+    SpacePlacement enlarged = placement(entered, 0);
+    g_assert_cmpuint(enlarged.return_to, ==, g_array_index(order, SpaceId, 0));
 
-    windows[1].fullscreen = TRUE;
-    result = plan(order, &next, windows, G_N_ELEMENTS(windows), 1, 21, FALSE);
-    g_assert_cmpuint(result->order->len, ==, 3);
-    assert_placement(result, 0, 1);
-    assert_placement(result, 1, 2);
-    g_assert_cmpuint(placement(result, 1).return_to, ==, 1);
-    space_plan_free(result);
+    windows[0].workspace = 2;
+    windows[0].return_to = enlarged.return_to;
+    windows[0].temporary = enlarged.temporary;
+    windows[2].workspace = 2;
+    SpacePlan *still_enlarged = plan(entered->order, &next, windows, G_N_ELEMENTS(windows), 2, 10);
+    g_assert_cmpuint(still_enlarged->order->len, ==, 3);
+    g_assert_cmpuint(placement(still_enlarged, 0).temporary, ==, enlarged.temporary);
+    space_plan_free(still_enlarged);
+
+    windows[0].temporary_mode = FALSE;
+    SpacePlan *restored = plan(entered->order, &next, windows, G_N_ELEMENTS(windows), 2, 10);
+    SpacePlan *background = plan(entered->order, &next, windows, G_N_ELEMENTS(windows), 1, 11);
+    g_assert_cmpuint(restored->order->len, ==, 2);
+    assert_permanent_order(restored, order);
+    assert_placement(restored, 0, 0);
+    assert_placement(restored, 2, 0);
+    g_assert_cmpint(restored->active, ==, 0);
+    g_assert_cmpint(background->active, ==, 1);
+    g_assert_cmpuint(background->restore_focus, ==, 0);
+    g_assert_cmpuint(placement(restored, 0).temporary, ==, 0);
+    space_plan_free(background);
+    space_plan_free(restored);
+    space_plan_free(entered);
 }
 
 static void
-compact_after_closing(void)
+open_while_on_temporary_desktop(void)
 {
     SpaceId next = 0;
     g_autoptr(GArray) order = order_new(3, &next);
     const SpaceWindow windows[] = {
-        { .xid = 1, .workspace = 0, .application = "first" },
-        { .xid = 3, .workspace = 2, .application = "last" },
-        { .xid = 4, .workspace = -1 },
+        { .xid = 20, .workspace = 2, .temporary_mode = TRUE, .return_to = 1, .temporary = 3 },
+        { .xid = 21, .workspace = 2, .place_on_current = TRUE },
+        { .xid = 22, .workspace = 2 },
     };
-    SpacePlan *result = plan(order, &next, windows, G_N_ELEMENTS(windows), 1, 0, FALSE);
-    g_assert_cmpuint(result->order->len, ==, 2);
-    g_assert_cmpuint(g_array_index(result->order, SpaceId, 1), ==, 3);
+    SpacePlan *result = plan(order, &next, windows, G_N_ELEMENTS(windows), 2, 21);
+    g_assert_cmpuint(result->order->len, ==, 3);
+    assert_permanent_order(result, order);
+    assert_placement(result, 0, 2);
+    assert_placement(result, 1, 0);
+    assert_placement(result, 2, 2);
     g_assert_cmpint(result->active, ==, 0);
-    assert_placement(result, 0, 0);
-    assert_placement(result, 1, 1);
-    assert_placement(result, 2, -1);
+    g_assert_cmpuint(result->restore_focus, ==, 21);
     space_plan_free(result);
 }
 
 static void
-startup_and_empty_session(void)
+compact_only_temporary_desktops(void)
 {
     SpaceId next = 0;
     g_autoptr(GArray) order = order_new(4, &next);
-    SpaceWindow browser = { .xid = 1, .workspace = 1, .application = "browser" };
-    SpacePlan *result = plan(order, &next, &browser, 1, 1, 1, TRUE);
-    g_assert_cmpuint(result->order->len, ==, 4);
-    assert_placement(result, 0, 1);
-    space_plan_free(result);
-
-    result = plan(order, &next, NULL, 0, 1, 0, FALSE);
-    g_assert_cmpuint(result->order->len, ==, 1);
-    g_assert_cmpuint(g_array_index(result->order, SpaceId, 0), ==, 2);
-    SpacePlan *empty = result;
-    browser.workspace = 0;
-    browser.needs_placement = TRUE;
-    result = plan(empty->order, &next, &browser, 1, 0, 1, FALSE);
-    g_assert_cmpuint(result->order->len, ==, 1);
+    const SpaceWindow windows[] = {
+        { .xid = 2, .workspace = 0 },
+        { .xid = 4, .workspace = 3, .temporary_mode = TRUE, .return_to = 2, .temporary = 4 },
+        { .xid = 5, .workspace = -1 },
+    };
+    /* The owner of the third desktop has closed. */
+    SpacePlan *result = plan(order, &next, windows, G_N_ELEMENTS(windows), 3, 4);
+    g_assert_cmpuint(result->order->len, ==, 3);
+    assert_permanent_order(result, order);
+    g_assert_cmpuint(g_array_index(result->order, SpaceId, 2), ==, 4);
     assert_placement(result, 0, 0);
+    assert_placement(result, 1, 2);
+    assert_placement(result, 2, -1);
+    g_assert_cmpint(result->active, ==, 2);
+    g_assert_cmpuint(result->restore_focus, ==, 4);
     space_plan_free(result);
-    space_plan_free(empty);
+}
+
+static void
+retain_windows_on_extra_desktops_at_startup(void)
+{
+    SpaceId next = 0;
+    g_autoptr(GArray) order = order_new(4, &next);
+    const SpaceWindow windows[] = {
+        { .xid = 1, .workspace = 0 },
+        { .xid = 2, .workspace = 2 },
+        { .xid = 3, .workspace = 3 },
+    };
+    SpacePlan *result = plan(order, &next, windows, G_N_ELEMENTS(windows), 3, 3);
+    g_assert_cmpuint(result->order->len, ==, 2);
+    assert_permanent_order(result, order);
+    assert_placement(result, 0, 0);
+    assert_placement(result, 1, 1);
+    assert_placement(result, 2, 1);
+    g_assert_cmpint(result->active, ==, 1);
+    g_assert_cmpuint(result->restore_focus, ==, 3);
+    space_plan_free(result);
 }
 
 int
 main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
-    g_test_add_func("/layout/firefox-profiles", firefox_profiles);
-    g_test_add_func("/layout/background-and-transients", background_window_and_dialog);
-    g_test_add_func("/layout/fullscreen-round-trip", fullscreen_round_trip);
-    g_test_add_func("/layout/same-app-while-fullscreen", same_app_while_fullscreen);
-    g_test_add_func("/layout/close-and-compact", compact_after_closing);
-    g_test_add_func("/layout/startup-and-empty", startup_and_empty_session);
+    g_test_add_func("/layout/empty-session", empty_session_has_two_desktops);
+    g_test_add_func("/layout/new-windows-share-current", new_windows_share_current_desktop);
+    g_test_add_func("/layout/temporary-mode-round-trip", temporary_mode_round_trip);
+    g_test_add_func("/layout/open-while-temporary", open_while_on_temporary_desktop);
+    g_test_add_func("/layout/compact-temporary-desktops", compact_only_temporary_desktops);
+    g_test_add_func("/layout/startup-with-extra-desktops", retain_windows_on_extra_desktops_at_startup);
     return g_test_run();
 }

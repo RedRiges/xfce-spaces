@@ -6,13 +6,14 @@
 /* A logical workspace keeps its ID across changes to its X11 index. */
 typedef guint SpaceId;
 
+enum { PERMANENT_WORKSPACES = 2 };
+
 typedef struct {
     gulong xid;
     gulong parent;
-    const char *application;
     gint workspace;
-    gboolean needs_placement;
-    gboolean fullscreen;
+    gboolean place_on_current;
+    gboolean temporary_mode;
     SpaceId return_to;
     SpaceId temporary;
 } SpaceWindow;
@@ -34,10 +35,7 @@ typedef struct {
 
 void space_order_resize(GArray *order, guint count, SpaceId *next_id);
 SpacePlan *space_plan_new(const GArray *order, const GArray *windows,
-                          guint current, gulong focused, gboolean preserve_empty,
-                          SpaceId *next_id);
+                          guint current, gulong focused, SpaceId *next_id);
 void space_plan_free(SpacePlan *plan);
-char *space_application_key(const char *class_name, const char *instance,
-                            gulong pid, gulong xid);
 
 #endif

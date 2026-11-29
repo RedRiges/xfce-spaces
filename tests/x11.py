@@ -1,0 +1,143 @@
+"""Exercise workspace moves against Xfwm4 in a disposable X11 session."""
+
+import os
+import subprocess
+import tempfile
+import time
+
+from Xlib import X, Xatom, display
+from Xlib.protocol.event import ClientMessage
+
+
+connection = display.Display()
+root = connection.screen().root
+
+
+def atom(name):
+    return connection.intern_atom(name)
+
+
+def property_values(window, name):
+    prop = window.get_full_property(atom(name), X.AnyPropertyType)
+    return prop.value if prop is not None else ()
+
+
+def first(window, name):
+    return next(iter(property_values(window, name)), None)
+
+
+def desktops():
+    return first(root, "_NET_NUMBER_OF_DESKTOPS"), first(root, "_NET_CURRENT_DESKTOP")
+
+
+def workspace(window):
+    return first(window, "_NET_WM_DESKTOP")
+
+
+def wait(label, condition):
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        if condition():
+            print(label, flush=True)
+            return
+        time.sleep(0.02)
+    raise AssertionError(f"{label}: workspaces={desktops()}")
+
+
+def request(window, name, *values):
+    data = list(values) + [0] * (5 - len(values))
+    event = ClientMessage(window=window, client_type=atom(name), data=(32, data))
+    root.send_event(event, event_mask=X.SubstructureRedirectMask | X.SubstructureNotifyMask)
+    connection.flush()
+
+
+def open_window(name):
+    screen = connection.screen()
+    window = root.create_window(
+        10, 15, 350, 220, 0, screen.root_depth,
+        X.InputOutput, X.CopyFromParent, background_pixel=screen.white_pixel,
+    )
+    window.set_wm_name(name)
+    window.set_wm_class(name, name)
+    window.set_wm_hints(flags=1, input=1)
+    window.change_property(atom("_NET_WM_WINDOW_TYPE"), Xatom.ATOM, 32, [
+        atom("_NET_WM_WINDOW_TYPE_NORMAL"),
+    ])
+    window.map()
+    connection.flush()
+    return window
+
+
+def exercise():
+    wait("Two permanent desktops at startup", lambda: desktops()[0] == 2)
+    request(root, "_NET_CURRENT_DESKTOP", 0)
+    wait("First desktop selected", lambda: desktops() == (2, 0))
+    request(root, "_NET_NUMBER_OF_DESKTOPS", 1)
+    wait("Second desktop recreated", lambda: desktops() == (2, 0))
+    first_app = open_window("First")
+    second_app = open_window("Second")
+    wait("New applications share the current desktop",
+         lambda: workspace(first_app) == workspace(second_app) == 0
+         and first(root, "_NET_ACTIVE_WINDOW") == second_app.id)
+    request(root, "_NET_CURRENT_DESKTOP", 1)
+    wait("Second desktop selected", lambda: desktops() == (2, 1))
+    browser = open_window("Browser")
+    wait("New window opens on the second desktop",
+         lambda: workspace(browser) == 1 and first(root, "_NET_ACTIVE_WINDOW") == browser.id)
+
+    vert = atom("_NET_WM_STATE_MAXIMIZED_VERT")
+    horz = atom("_NET_WM_STATE_MAXIMIZED_HORZ")
+    fullscreen = atom("_NET_WM_STATE_FULLSCREEN")
+    request(browser, "_NET_WM_STATE", 1, vert)
+    wait("Single-axis maximization applied",
+         lambda: vert in property_values(browser, "_NET_WM_STATE"))
+    time.sleep(0.15)
+    assert desktops() == (2, 1) and workspace(browser) == 1
+
+    request(browser, "_NET_WM_STATE", 1, horz)
+    wait("Full maximization moves the window after both permanent desktops",
+         lambda: desktops() == (3, 2) and workspace(browser) == 2
+         and first(root, "_NET_ACTIVE_WINDOW") == browser.id)
+    assert workspace(first_app) == workspace(second_app) == 0
+
+    request(browser, "_NET_WM_STATE", 1, fullscreen)
+    wait("Fullscreen applied to the maximized window",
+         lambda: fullscreen in property_values(browser, "_NET_WM_STATE"))
+    time.sleep(0.15)
+    assert desktops() == (3, 2) and workspace(browser) == 2
+
+    request(root, "_NET_CURRENT_DESKTOP", 0)
+    wait("First desktop selected while browser remains enlarged", lambda: desktops() == (3, 0))
+    request(browser, "_NET_WM_STATE", 0, fullscreen)
+    request(browser, "_NET_WM_STATE", 0, horz, vert)
+    wait("Restore returns the browser to its original desktop without switching",
+         lambda: desktops() == (2, 0) and workspace(browser) == 1)
+
+    for window in (first_app, second_app, browser):
+        window.destroy()
+    connection.flush()
+    wait("Two desktops remain after closing all windows",
+         lambda: desktops() == (2, 0) and not property_values(root, "_NET_CLIENT_LIST"))
+
+
+with tempfile.TemporaryFile() as log:
+    manager = subprocess.Popen(
+        ["xfwm4", "--compositor=off", "--sm-client-disable"], stdout=log, stderr=log,
+    )
+    daemon = None
+    try:
+        wait("Xfwm4 ready", lambda: first(root, "_NET_SUPPORTING_WM_CHECK"))
+        daemon = subprocess.Popen(
+            ["./xfce-spaces"], stdout=log, stderr=log,
+            env={**os.environ, "G_DEBUG": "fatal-warnings"},
+        )
+        exercise()
+    except Exception:
+        log.seek(0)
+        print(log.read().decode(errors="replace"), flush=True)
+        raise
+    finally:
+        for process in (daemon, manager):
+            if process is not None and process.poll() is None:
+                process.terminate()
+                process.wait(timeout=8)

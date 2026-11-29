@@ -10,7 +10,7 @@
 
 enum {
     MAX_WORKSPACES = 4096,
-    NEW_WINDOW_SETTLE_MS = 50,
+    WINDOW_SETTLE_MS = 50,
     REPLY_TIMEOUT_MS = 1500,
 };
 
@@ -25,16 +25,17 @@ typedef enum {
 typedef struct {
     XfwWindow *window;
     Window xid;
-    gchar *application;
     Window parent;
+    XfwWindowState mode;
     gboolean placed;
-    gboolean inherited_fullscreen;
+    gboolean inherited_mode;
     SpaceId return_to;
     SpaceId temporary;
 } Client;
 
 typedef struct {
-    Atom number, current, active, clients, desktop, pid, wm_check, wm_name, utf8, owner;
+    Atom number, current, active, clients, desktop, state, fullscreen, maximized_horz,
+         maximized_vert, wm_check, wm_name, utf8, owner;
 } Atoms;
 
 typedef struct {
@@ -122,6 +123,32 @@ window_workspace(Session *session, Window window)
     return desktop < MAX_WORKSPACES ? (gint) desktop : -1;
 }
 
+static XfwWindowState
+window_mode(Session *session, Window window)
+{
+    unsigned long count;
+    unsigned char *value = read_property(session, window, session->atoms.state,
+                                         XA_ATOM, 32, 256, &count, NULL);
+    if (!value)
+        return XFW_WINDOW_STATE_NONE;
+
+    const Atom *atoms = (Atom *) value;
+    XfwWindowState mode = XFW_WINDOW_STATE_NONE;
+    gboolean horizontal = FALSE;
+    gboolean vertical = FALSE;
+    for (unsigned long i = 0; i < count; ++i) {
+        if (atoms[i] == session->atoms.fullscreen && session->fullscreen)
+            mode |= XFW_WINDOW_STATE_FULLSCREEN;
+        horizontal |= atoms[i] == session->atoms.maximized_horz;
+        vertical |= atoms[i] == session->atoms.maximized_vert;
+    }
+    XFree(value);
+    /* libxfce4windowing also reports single-axis maximization as maximized. */
+    if (horizontal && vertical)
+        mode |= XFW_WINDOW_STATE_MAXIMIZED;
+    return mode;
+}
+
 static void
 send_request(Session *session, Window window, Atom type, long first, long second)
 {
@@ -165,22 +192,13 @@ is_application(Client *client)
 }
 
 static void
-refresh_identity(Session *session, Client *client)
+refresh_parent(Session *session, Client *client)
 {
-    XClassHint class = { 0 };
     Window parent = None;
     gdk_x11_display_error_trap_push(session->display);
-    XGetClassHint(session->xdisplay, client->xid, &class);
     XGetTransientForHint(session->xdisplay, client->xid, &parent);
     gdk_x11_display_error_trap_pop_ignored(session->display);
-    gulong pid = read_number(session, client->xid, session->atoms.pid, XA_CARDINAL, 0);
-    g_free(client->application);
-    client->application = space_application_key(class.res_class, class.res_name, pid, client->xid);
     client->parent = parent != session->root && parent != client->xid ? parent : None;
-    if (class.res_name)
-        XFree(class.res_name);
-    if (class.res_class)
-        XFree(class.res_class);
 }
 
 static void
@@ -188,7 +206,6 @@ client_free(gpointer data)
 {
     Client *client = data;
     g_clear_object(&client->window);
-    g_free(client->application);
     g_free(client);
 }
 
@@ -204,21 +221,26 @@ static void
 state_changed(XfwWindow *window, XfwWindowState changed, XfwWindowState state,
               Session *session)
 {
-    Client *client = find_client(session, xfw_window_x11_get_xid(window));
-    if (client && !(state & XFW_WINDOW_STATE_FULLSCREEN))
-        client->inherited_fullscreen = FALSE;
-    if (changed & (XFW_WINDOW_STATE_FULLSCREEN | XFW_WINDOW_STATE_PINNED |
-                   XFW_WINDOW_STATE_SKIP_PAGER))
+    (void) window;
+    (void) state;
+    if (changed & (XFW_WINDOW_STATE_PINNED | XFW_WINDOW_STATE_SKIP_PAGER))
         schedule(session);
 }
 
 static gboolean
-new_windows_ready(gpointer data)
+window_updates_ready(gpointer data)
 {
     Session *session = data;
     session->placement_delay = 0;
     schedule(session);
     return G_SOURCE_REMOVE;
+}
+
+static void
+settle_window_updates(Session *session)
+{
+    if (!session->placement_delay)
+        session->placement_delay = g_timeout_add(WINDOW_SETTLE_MS, window_updates_ready, session);
 }
 
 static void
@@ -232,15 +254,16 @@ window_opened(XfwScreen *screen, XfwWindow *window, Session *session)
     client->window = g_object_ref(window);
     client->xid = xid;
     client->placed = !session->initialized;
-    client->inherited_fullscreen = client->placed && xfw_window_is_fullscreen(window);
-    refresh_identity(session, client);
+    client->mode = window_mode(session, xid);
+    client->inherited_mode = client->placed && client->mode;
+    refresh_parent(session, client);
     g_ptr_array_add(session->clients, client);
     g_signal_connect(window, "state-changed", G_CALLBACK(state_changed), session);
     g_signal_connect(window, "notify::type", G_CALLBACK(window_changed), session);
     g_signal_connect(window, "notify::workspace", G_CALLBACK(window_changed), session);
     /* The client list can change before Xfwm4 finishes its FocusIn round trip. */
-    if (session->initialized && !session->placement_delay && (is_application(client) || client->parent))
-        session->placement_delay = g_timeout_add(NEW_WINDOW_SETTLE_MS, new_windows_ready, session);
+    if (session->initialized && (is_application(client) || client->parent))
+        settle_window_updates(session);
     schedule(session);
 }
 
@@ -278,11 +301,9 @@ snapshot(Session *session)
         SpaceWindow row = {
             .xid = client->xid,
             .parent = client->parent,
-            .application = application ? client->application : NULL,
             .workspace = is_desktop_or_panel(client) ? -1 : window_workspace(session, client->xid),
-            .needs_placement = !client->placed,
-            .fullscreen = application && session->fullscreen && !client->inherited_fullscreen &&
-                          xfw_window_is_fullscreen(client->window),
+            .place_on_current = application && !client->placed,
+            .temporary_mode = application && client->mode && !client->inherited_mode,
             .return_to = client->return_to,
             .temporary = client->temporary,
         };
@@ -313,7 +334,7 @@ resync(Session *session, guint count)
     for (guint i = 0; i < session->clients->len; ++i) {
         Client *client = g_ptr_array_index(session->clients, i);
         client->placed = TRUE;
-        client->inherited_fullscreen = xfw_window_is_fullscreen(client->window);
+        client->inherited_mode = client->mode != XFW_WINDOW_STATE_NONE;
         client->return_to = 0;
         client->temporary = 0;
     }
@@ -558,20 +579,13 @@ reconcile(gpointer data)
     if (!windows)
         return G_SOURCE_REMOVE;
     space_order_resize(session->order, count, &session->next_id);
-    gboolean preserve_empty = FALSE;
     if (!session->initialized) {
-        for (guint i = 0; i < windows->len; ++i) {
-            if (g_array_index(windows, SpaceWindow, i).workspace >= 0) {
-                preserve_empty = TRUE;
-                break;
-            }
-        }
         session->initialized = TRUE;
         g_message("Managing Xfwm4 workspaces");
     }
 
     session->plan = space_plan_new(session->order, windows, current, focused_window(session),
-                                   preserve_empty, &session->next_id);
+                                   &session->next_id);
     session->current_before_move = current;
     if (session->plan->order->len > count) {
         if (session->plan->order->len > MAX_WORKSPACES) {
@@ -618,12 +632,22 @@ xevent_filter(GdkXEvent *raw, GdkEvent *event, gpointer data)
                 property->atom == session->atoms.clients ||
                 (session->plan && property->atom == session->atoms.current))
                 schedule(session);
-        } else if (property->atom == XA_WM_CLASS || property->atom == XA_WM_TRANSIENT_FOR ||
-                   property->atom == session->atoms.pid) {
+        } else if (property->atom == XA_WM_TRANSIENT_FOR) {
             Client *client = find_client(session, property->window);
             if (client) {
-                refresh_identity(session, client);
+                refresh_parent(session, client);
                 schedule(session);
+            }
+        } else if (property->atom == session->atoms.state) {
+            Client *client = find_client(session, property->window);
+            if (client) {
+                XfwWindowState mode = window_mode(session, client->xid);
+                if (mode != client->mode) {
+                    client->mode = mode;
+                    client->inherited_mode = FALSE;
+                    /* Xfwm4 can publish maximize and fullscreen changes separately. */
+                    settle_window_updates(session);
+                }
             }
         } else if (property->atom == session->atoms.desktop && session->plan) {
             schedule(session);
@@ -652,7 +676,10 @@ intern_atoms(Display *display, int screen)
         .active = XInternAtom(display, "_NET_ACTIVE_WINDOW", False),
         .clients = XInternAtom(display, "_NET_CLIENT_LIST", False),
         .desktop = XInternAtom(display, "_NET_WM_DESKTOP", False),
-        .pid = XInternAtom(display, "_NET_WM_PID", False),
+        .state = XInternAtom(display, "_NET_WM_STATE", False),
+        .fullscreen = XInternAtom(display, "_NET_WM_STATE_FULLSCREEN", False),
+        .maximized_horz = XInternAtom(display, "_NET_WM_STATE_MAXIMIZED_HORZ", False),
+        .maximized_vert = XInternAtom(display, "_NET_WM_STATE_MAXIMIZED_VERT", False),
         .wm_check = XInternAtom(display, "_NET_SUPPORTING_WM_CHECK", False),
         .wm_name = XInternAtom(display, "_NET_WM_NAME", False),
         .utf8 = XInternAtom(display, "UTF8_STRING", False),
@@ -716,7 +743,7 @@ main(int argc, char **argv)
         return 1;
     }
     if (version) {
-        g_print("xfce-spaces 0.1.2\n");
+        g_print("xfce-spaces 0.1.3\n");
         return 0;
     }
     gboolean optional_config = !config_path;
