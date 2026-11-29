@@ -14,7 +14,7 @@ static GArray *
 order_new(guint count, SpaceId *next)
 {
     GArray *order = g_array_new(FALSE, FALSE, sizeof(SpaceId));
-    space_order_resize(order, count, next);
+    space_order_reset(order, count, next);
     return order;
 }
 
@@ -147,6 +147,51 @@ open_while_on_temporary_desktop(void)
 }
 
 static void
+reorder_and_restore_temporary_desktop(void)
+{
+    SpaceId next = 0;
+    g_autoptr(GArray) order = order_new(3, &next);
+    SpaceWindow windows[] = {
+        { .xid = 30, .workspace = 0 },
+        { .xid = 31, .workspace = 1 },
+        { .xid = 32, .workspace = 1, .temporary_mode = TRUE, .return_to = 2, .temporary = 3 },
+        { .xid = 33, .workspace = 2, .parent = 32 },
+    };
+    SpacePlan *reordered = plan(order, &next, windows, G_N_ELEMENTS(windows), 2, 0);
+    g_assert_cmpuint(reordered->order->len, ==, 3);
+    g_assert_cmpuint(g_array_index(reordered->order, SpaceId, 1), ==, 3);
+    g_assert_cmpuint(g_array_index(reordered->order, SpaceId, 2), ==, 2);
+    g_assert_cmpint(reordered->active, ==, 1);
+    assert_placement(reordered, 0, 0);
+    assert_placement(reordered, 1, 2);
+    assert_placement(reordered, 2, 1);
+    assert_placement(reordered, 3, 1);
+
+    windows[1].workspace = 2;
+    windows[3].workspace = 1;
+    windows[0].temporary_mode = TRUE;
+    SpacePlan *appended = plan(reordered->order, &next, windows, G_N_ELEMENTS(windows), 0, 30);
+    g_assert_cmpuint(appended->order->len, ==, 4);
+    assert_placement(appended, 0, 3);
+    assert_placement(appended, 1, 2);
+    assert_placement(appended, 2, 1);
+    space_plan_free(appended);
+
+    windows[0].temporary_mode = FALSE;
+    windows[2].temporary_mode = FALSE;
+    SpacePlan *restored = plan(reordered->order, &next, windows, G_N_ELEMENTS(windows), 1, 32);
+    g_assert_cmpuint(restored->order->len, ==, 2);
+    assert_permanent_order(restored, order);
+    g_assert_cmpint(restored->active, ==, 1);
+    assert_placement(restored, 0, 0);
+    assert_placement(restored, 1, 1);
+    assert_placement(restored, 2, 1);
+    assert_placement(restored, 3, 1);
+    space_plan_free(restored);
+    space_plan_free(reordered);
+}
+
+static void
 compact_only_temporary_desktops(void)
 {
     SpaceId next = 0;
@@ -198,6 +243,7 @@ main(int argc, char **argv)
     g_test_add_func("/layout/new-windows-share-current", new_windows_share_current_desktop);
     g_test_add_func("/layout/temporary-mode-round-trip", temporary_mode_round_trip);
     g_test_add_func("/layout/open-while-temporary", open_while_on_temporary_desktop);
+    g_test_add_func("/layout/reorder-and-restore", reorder_and_restore_temporary_desktop);
     g_test_add_func("/layout/compact-temporary-desktops", compact_only_temporary_desktops);
     g_test_add_func("/layout/startup-with-extra-desktops", retain_windows_on_extra_desktops_at_startup);
     return g_test_run();

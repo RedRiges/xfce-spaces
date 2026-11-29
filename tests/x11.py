@@ -81,9 +81,11 @@ def exercise():
          and first(root, "_NET_ACTIVE_WINDOW") == second_app.id)
     request(root, "_NET_CURRENT_DESKTOP", 1)
     wait("Second desktop selected", lambda: desktops() == (2, 1))
+    second_desk_app = open_window("Second desk app")
     browser = open_window("Browser")
     wait("New window opens on the second desktop",
-         lambda: workspace(browser) == 1 and first(root, "_NET_ACTIVE_WINDOW") == browser.id)
+         lambda: workspace(browser) == workspace(second_desk_app) == 1
+         and first(root, "_NET_ACTIVE_WINDOW") == browser.id)
 
     vert = atom("_NET_WM_STATE_MAXIMIZED_VERT")
     horz = atom("_NET_WM_STATE_MAXIMIZED_HORZ")
@@ -94,30 +96,43 @@ def exercise():
     time.sleep(0.15)
     assert desktops() == (2, 1) and workspace(browser) == 1
 
-    request(browser, "_NET_WM_STATE", 1, horz)
+    request(browser, "_NET_WM_STATE", 0, vert)
+    request(browser, "_NET_WM_STATE", 1, horz, vert)
+    wait("Both maximization flags applied",
+         lambda: {horz, vert}.issubset(property_values(browser, "_NET_WM_STATE")))
     wait("Full maximization moves the window after both permanent desktops",
          lambda: desktops() == (3, 2) and workspace(browser) == 2
          and first(root, "_NET_ACTIVE_WINDOW") == browser.id)
     assert workspace(first_app) == workspace(second_app) == 0
 
+    # This is the workspace move that the Xfce miniature pager sends on drop.
+    request(browser, "_NET_WM_DESKTOP", 1, 2)
+    wait("Drop inserts the temporary desktop between the two permanent desktops",
+         lambda: desktops() == (3, 1) and workspace(browser) == 1
+         and workspace(second_desk_app) == 2 and workspace(first_app) == 0)
+
     request(browser, "_NET_WM_STATE", 1, fullscreen)
     wait("Fullscreen applied to the maximized window",
          lambda: fullscreen in property_values(browser, "_NET_WM_STATE"))
     time.sleep(0.15)
-    assert desktops() == (3, 2) and workspace(browser) == 2
+    assert desktops() == (3, 1) and workspace(browser) == 1
 
     request(root, "_NET_CURRENT_DESKTOP", 0)
     wait("First desktop selected while browser remains enlarged", lambda: desktops() == (3, 0))
     request(browser, "_NET_WM_STATE", 0, fullscreen)
     request(browser, "_NET_WM_STATE", 0, horz, vert)
     wait("Restore returns the browser to its original desktop without switching",
-         lambda: desktops() == (2, 0) and workspace(browser) == 1)
+         lambda: desktops() == (2, 0) and workspace(browser) == workspace(second_desk_app) == 1)
 
-    for window in (first_app, second_app, browser):
+    request(first_app, "_NET_WM_STATE", 1, fullscreen)
+    wait("Fullscreen alone creates a new temporary desktop at the right end",
+         lambda: desktops()[0] == 3 and workspace(first_app) == 2)
+
+    for window in (first_app, second_app, second_desk_app, browser):
         window.destroy()
     connection.flush()
     wait("Two desktops remain after closing all windows",
-         lambda: desktops() == (2, 0) and not property_values(root, "_NET_CLIENT_LIST"))
+         lambda: desktops()[0] == 2 and not property_values(root, "_NET_CLIENT_LIST"))
 
 
 with tempfile.TemporaryFile() as log:

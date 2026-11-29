@@ -256,6 +256,11 @@ window_opened(XfwScreen *screen, XfwWindow *window, Session *session)
     client->placed = !session->initialized;
     client->mode = window_mode(session, xid);
     client->inherited_mode = client->placed && client->mode;
+    XWindowAttributes attributes;
+    gdk_x11_display_error_trap_push(session->display);
+    if (XGetWindowAttributes(session->xdisplay, xid, &attributes))
+        XSelectInput(session->xdisplay, xid, attributes.your_event_mask | PropertyChangeMask);
+    gdk_x11_display_error_trap_pop_ignored(session->display);
     refresh_parent(session, client);
     g_ptr_array_add(session->clients, client);
     g_signal_connect(window, "state-changed", G_CALLBACK(state_changed), session);
@@ -329,8 +334,7 @@ static void
 resync(Session *session, guint count)
 {
     clear_plan(session);
-    g_array_set_size(session->order, 0);
-    space_order_resize(session->order, count, &session->next_id);
+    space_order_reset(session->order, count, &session->next_id);
     for (guint i = 0; i < session->clients->len; ++i) {
         Client *client = g_ptr_array_index(session->clients, i);
         client->placed = TRUE;
@@ -578,10 +582,12 @@ reconcile(gpointer data)
     g_autoptr(GArray) windows = snapshot(session);
     if (!windows)
         return G_SOURCE_REMOVE;
-    space_order_resize(session->order, count, &session->next_id);
     if (!session->initialized) {
+        space_order_reset(session->order, count, &session->next_id);
         session->initialized = TRUE;
         g_message("Managing Xfwm4 workspaces");
+    } else {
+        space_order_resize(session->order, count, &session->next_id);
     }
 
     session->plan = space_plan_new(session->order, windows, current, focused_window(session),
@@ -649,8 +655,10 @@ xevent_filter(GdkXEvent *raw, GdkEvent *event, gpointer data)
                     settle_window_updates(session);
                 }
             }
-        } else if (property->atom == session->atoms.desktop && session->plan) {
-            schedule(session);
+        } else if (property->atom == session->atoms.desktop) {
+            Client *client = find_client(session, property->window);
+            if (session->plan || (client && client->temporary))
+                schedule(session);
         }
     }
     return GDK_FILTER_CONTINUE;

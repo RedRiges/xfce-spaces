@@ -34,6 +34,7 @@ typedef struct {
 } SpacePlan;
 
 void space_order_resize(GArray *order, guint count, SpaceId *next_id);
+void space_order_reset(GArray *order, guint count, SpaceId *next_id);
 SpacePlan *space_plan_new(const GArray *order, const GArray *windows,
                           guint current, gulong focused, SpaceId *next_id);
 void space_plan_free(SpacePlan *plan);
