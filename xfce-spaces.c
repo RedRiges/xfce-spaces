@@ -31,7 +31,6 @@ typedef struct {
     guint state;
     gboolean listed;
     gboolean placed;
-    gboolean inherited_mode;
     SpaceId return_to;
     SpaceId temporary;
 } Client;
@@ -244,7 +243,6 @@ track_window(Session *session, Window xid)
     gdk_x11_display_error_trap_pop_ignored(session->display);
     client->type = window_type(session, xid);
     client->state = window_state(session, xid);
-    client->inherited_mode = client->placed && (client->state & TEMPORARY_MODE);
     refresh_parent(session, client);
     g_ptr_array_add(session->clients, client);
     /* The client list can change before Xfwm4 finishes its FocusIn round trip. */
@@ -276,7 +274,7 @@ snapshot(Session *session)
             .parent = client->parent,
             .workspace = is_desktop_or_panel(session, client) ? -1 : window_workspace(session, client->xid),
             .new_window = application && !client->placed,
-            .temporary_mode = application && (client->state & TEMPORARY_MODE) && !client->inherited_mode,
+            .temporary_mode = application && (client->state & TEMPORARY_MODE),
             .return_to = client->return_to,
             .temporary = client->temporary,
         };
@@ -313,7 +311,6 @@ resync(Session *session, guint count)
     for (guint i = 0; i < session->clients->len; ++i) {
         Client *client = g_ptr_array_index(session->clients, i);
         client->placed = TRUE;
-        client->inherited_mode = (client->state & TEMPORARY_MODE) != 0;
         client->return_to = 0;
         client->temporary = 0;
     }
@@ -473,7 +470,11 @@ request_moves(Session *session, guint count, guint current)
         if (found < 0 || found == placement->to)
             continue;
         if (found != placement->from) {
-            resync(session, count);
+            clear_plan(session);
+            if (session->stopping)
+                g_main_loop_quit(session->loop);
+            else
+                schedule(session);
             return;
         }
         g_ptr_array_add(moves, placement);
@@ -527,21 +528,22 @@ reconcile(gpointer data)
     if (!count || count > MAX_WORKSPACES || current >= count)
         return G_SOURCE_REMOVE;
 
+    if ((session->phase == MOVING || session->phase == SWITCHING) && count != session->count_before_move) {
+        resync(session, count);
+        schedule(session);
+        return G_SOURCE_REMOVE;
+    }
     switch (session->phase) {
     case GROWING:
         if (count >= session->plan->order->len)
             request_moves(session, count, current);
         return G_SOURCE_REMOVE;
     case MOVING:
-        if (count != session->count_before_move)
-            resync(session, count);
-        else if (moves_confirmed(session))
+        if (moves_confirmed(session))
             after_moves(session, count, current);
         return G_SOURCE_REMOVE;
     case SWITCHING:
-        if (count != session->count_before_move)
-            resync(session, count);
-        else if (current == (guint) session->plan->active)
+        if (current == (guint) session->plan->active)
             finish_moves(session, count, current, TRUE);
         return G_SOURCE_REMOVE;
     case SHRINKING:
@@ -631,17 +633,15 @@ xevent_filter(GdkXEvent *raw, GdkEvent *event, gpointer data)
                 guint state = window_state(session, client->xid);
                 guint changed = state ^ client->state;
                 client->state = state;
-                if (changed & TEMPORARY_MODE) {
-                    client->inherited_mode = FALSE;
-                    /* Xfwm4 can publish maximize and fullscreen changes separately. */
+                /* Xfwm4 can publish maximize and fullscreen changes separately. */
+                if (changed & TEMPORARY_MODE)
                     settle_window_updates(session);
-                }
                 if (changed & SKIP_PAGER)
                     schedule(session);
             }
         } else if (property->atom == session->atoms.desktop) {
             Client *client = find_client(session, property->window);
-            if (session->plan || (client && client->temporary))
+            if (session->plan || (client && (client->temporary || (client->state & TEMPORARY_MODE))))
                 schedule(session);
         }
     }
@@ -740,7 +740,7 @@ main(int argc, char **argv)
         return 1;
     }
     if (version) {
-        g_print("xfce-spaces 0.1.4\n");
+        g_print("xfce-spaces 0.1.5\n");
         return 0;
     }
     gboolean optional_config = !config_path;

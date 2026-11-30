@@ -85,6 +85,30 @@ def exercise_without_stacking(window):
          lambda: desktops()[0] == 2 and not property_values(root, "_NET_CLIENT_LIST"))
 
 
+def exercise_already_enlarged(maximized, fullscreen, normal):
+    wait("Two windows enlarged before startup receive separate temporary desktops",
+         lambda: desktops()[0] == 4 and {workspace(maximized), workspace(fullscreen)} == {2, 3}
+         and workspace(normal) == 0)
+    request(root, "_NET_CURRENT_DESKTOP", 0)
+    wait("First permanent desktop remains available", lambda: desktops() == (4, 0))
+    new_app = open_window("Ordinary window during fullscreen use")
+    wait("An ordinary window shares the permanent desktop",
+         lambda: workspace(new_app) == 0 and first(root, "_NET_ACTIVE_WINDOW") == new_app.id)
+    time.sleep(0.15)
+    assert desktops() == (4, 0) and {workspace(maximized), workspace(fullscreen)} == {2, 3}
+
+    request(maximized, "_NET_WM_STATE", 0, atom("_NET_WM_STATE_MAXIMIZED_HORZ"),
+            atom("_NET_WM_STATE_MAXIMIZED_VERT"))
+    request(fullscreen, "_NET_WM_STATE", 0, atom("_NET_WM_STATE_FULLSCREEN"))
+    wait("The windows return to their original desktop and both temporary desktops disappear",
+         lambda: desktops() == (2, 0) and workspace(maximized) == workspace(fullscreen) == 0)
+    for window in (maximized, fullscreen, new_app):
+        window.destroy()
+    connection.flush()
+    wait("Only the normal startup window remains",
+         lambda: tuple(property_values(root, "_NET_CLIENT_LIST")) == (normal.id,))
+
+
 def exercise():
     wait("Two permanent desktops at startup", lambda: desktops()[0] == 2)
     request(root, "_NET_CURRENT_DESKTOP", 0)
@@ -161,16 +185,35 @@ with tempfile.TemporaryFile() as log:
         wait("Xfwm4 starts with four desktops", lambda: desktops()[0] == 4)
         request(root, "_NET_CURRENT_DESKTOP", 0)
         wait("First desktop selected", lambda: desktops()[1] == 0)
+        maximized = open_window("Already maximized at startup")
+        fullscreen = open_window("Already fullscreen at startup")
+        wait("Both startup windows are managed on the same desktop",
+             lambda: workspace(maximized) == workspace(fullscreen) == 0)
+        horz = atom("_NET_WM_STATE_MAXIMIZED_HORZ")
+        vert = atom("_NET_WM_STATE_MAXIMIZED_VERT")
+        fullscreen_state = atom("_NET_WM_STATE_FULLSCREEN")
+        request(maximized, "_NET_WM_STATE", 1, horz, vert)
+        request(fullscreen, "_NET_WM_STATE", 1, fullscreen_state)
+        wait("The windows are enlarged before the daemon starts",
+             lambda: {horz, vert}.issubset(property_values(maximized, "_NET_WM_STATE"))
+             and fullscreen_state in property_values(fullscreen, "_NET_WM_STATE"))
+        # Xfwm4 may focus an existing fullscreen window over the next one we map.
+        request(root, "_NET_CURRENT_DESKTOP", 1)
+        wait("Second desktop selected for the normal startup window", lambda: desktops()[1] == 1)
         unstacked = open_window("Managed window without a stacking entry")
         wait("Window present in the managed list",
              lambda: unstacked.id in property_values(root, "_NET_CLIENT_LIST")
              and first(root, "_NET_ACTIVE_WINDOW") == unstacked.id)
+        request(unstacked, "_NET_WM_DESKTOP", 0, 2)
+        wait("Normal startup window joins the enlarged windows",
+             lambda: workspace(unstacked) == 0)
         root.delete_property(atom("_NET_CLIENT_LIST_STACKING"))
         connection.sync()
         daemon = subprocess.Popen(
             ["./xfce-spaces"], stdout=log, stderr=log,
             env={**os.environ, "G_DEBUG": "fatal-warnings"},
         )
+        exercise_already_enlarged(maximized, fullscreen, unstacked)
         exercise_without_stacking(unstacked)
         exercise()
     except Exception:
