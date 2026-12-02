@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=xfce-spaces
-Comment=Organize workspaces by application
+Comment=Manage temporary workspaces for maximized and fullscreen windows
 Exec=/usr/bin/xfce-spaces
 Terminal=false
 OnlyShowIn=XFCE;
