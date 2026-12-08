@@ -85,6 +85,42 @@ def exercise_without_stacking(window):
          lambda: desktops()[0] == 2 and not property_values(root, "_NET_CLIENT_LIST"))
 
 
+def exercise_state_loss_on_unmap():
+    request(root, "_NET_CURRENT_DESKTOP", 0)
+    wait("Ready to test fullscreen state loss", lambda: desktops() == (2, 0))
+    window = open_window("Fullscreen client that clears its state on unmap")
+    wait("Fullscreen test window has focus",
+         lambda: workspace(window) == 0 and first(root, "_NET_ACTIVE_WINDOW") == window.id)
+    state = atom("_NET_WM_STATE")
+    fullscreen = atom("_NET_WM_STATE_FULLSCREEN")
+    request(window, "_NET_WM_STATE", 1, fullscreen)
+    wait("Fullscreen test window has its own workspace",
+         lambda: desktops() == (3, 2) and workspace(window) == 2
+         and window.get_attributes().map_state == X.IsViewable)
+
+    request(root, "_NET_CURRENT_DESKTOP", 0)
+    wait("Fullscreen window is hidden by the workspace switch",
+         lambda: desktops() == (3, 0) and window.get_attributes().map_state == X.IsUnmapped)
+    # Emulate an X11 client that rewrites the hint once the window is unmapped.
+    window.change_property(state, Xatom.ATOM, 32, [])
+    connection.sync()
+    time.sleep(0.4)
+    assert fullscreen not in property_values(window, "_NET_WM_STATE")
+    assert desktops() == (3, 0) and workspace(window) == 2
+    assert window.id in property_values(root, "_NET_CLIENT_LIST")
+
+    request(root, "_NET_CURRENT_DESKTOP", 2)
+    wait("The same temporary workspace can be revisited",
+         lambda: desktops() == (3, 2) and window.get_attributes().map_state == X.IsViewable
+         and fullscreen in property_values(window, "_NET_WM_STATE"))
+
+    request(window, "_NET_WM_STATE", 0, fullscreen)
+    wait("Exiting fullscreen returns the window to its original workspace",
+         lambda: desktops() == (2, 0) and workspace(window) == 0)
+    window.destroy()
+    connection.flush()
+
+
 def exercise_already_enlarged(maximized, fullscreen, normal):
     wait("Two windows enlarged before startup receive separate temporary desktops",
          lambda: desktops()[0] == 4 and {workspace(maximized), workspace(fullscreen)} == {2, 3}
@@ -216,6 +252,7 @@ with tempfile.TemporaryFile() as log:
         exercise_already_enlarged(maximized, fullscreen, unstacked)
         exercise_without_stacking(unstacked)
         exercise()
+        exercise_state_loss_on_unmap()
     except Exception:
         log.seek(0)
         print(log.read().decode(errors="replace"), flush=True)

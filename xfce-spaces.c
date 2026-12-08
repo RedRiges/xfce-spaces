@@ -9,7 +9,10 @@
 enum {
     MAX_WORKSPACES = 4096,
     WINDOW_SETTLE_MS = 50,
+    VISIBILITY_SETTLE_MS = 250,
     REPLY_TIMEOUT_MS = 1500,
+    NET_WM_STATE_REMOVE = 0,
+    NET_WM_STATE_TOGGLE = 2,
     MAXIMIZED = 1 << 0,
     FULLSCREEN = 1 << 1,
     SKIP_PAGER = 1 << 2,
@@ -23,17 +26,6 @@ typedef enum {
     SWITCHING,
     SHRINKING,
 } Phase;
-
-typedef struct {
-    Window xid;
-    Window parent;
-    Atom type;
-    guint state;
-    gboolean listed;
-    gboolean placed;
-    SpaceId return_to;
-    SpaceId temporary;
-} Client;
 
 typedef struct {
     Atom number, current, active, clients, desktop, state, fullscreen, maximized_horz,
@@ -62,6 +54,21 @@ typedef struct {
     gboolean stopping;
     int status;
 } Session;
+
+typedef struct {
+    Session *session;
+    Window xid;
+    Window parent;
+    Atom type;
+    guint state;
+    guint restore_delay;
+    gint64 unmapped_at;
+    gboolean restore_deferred;
+    gboolean listed;
+    gboolean placed;
+    SpaceId return_to;
+    SpaceId temporary;
+} Client;
 
 static gboolean reconcile(gpointer data);
 static void schedule(Session *session);
@@ -230,16 +237,95 @@ settle_window_updates(Session *session)
         session->placement_delay = g_timeout_add(WINDOW_SETTLE_MS, window_updates_ready, session);
 }
 
+static void
+clear_deferred_restore(Client *client)
+{
+    g_clear_handle_id(&client->restore_delay, g_source_remove);
+    client->restore_deferred = FALSE;
+}
+
+static void
+free_client(gpointer data)
+{
+    Client *client = data;
+    clear_deferred_restore(client);
+    g_free(client);
+}
+
+static gboolean
+recheck_after_map(gpointer data)
+{
+    Client *client = data;
+    Session *session = client->session;
+    client->restore_delay = 0;
+    client->restore_deferred = FALSE;
+    client->state = window_state(session, client->xid);
+    schedule(session);
+    return G_SOURCE_REMOVE;
+}
+
+static void
+observe_window_visibility(Session *session, const XEvent *event)
+{
+    Window window = event->type == UnmapNotify ? event->xunmap.window : event->xmap.window;
+    if (event->xany.window != window || event->xany.send_event)
+        return;
+    Client *client = find_client(session, window);
+    if (!client)
+        return;
+
+    if (event->type == UnmapNotify) {
+        client->unmapped_at = g_get_monotonic_time();
+        g_clear_handle_id(&client->restore_delay, g_source_remove);
+    } else {
+        client->unmapped_at = 0;
+        if (client->restore_deferred && !client->restore_delay)
+            client->restore_delay = g_timeout_add(VISIBILITY_SETTLE_MS, recheck_after_map, client);
+    }
+}
+
+static gboolean
+is_temporary_state_atom(const Session *session, Atom atom)
+{
+    return (session->fullscreen && atom == session->atoms.fullscreen) ||
+           atom == session->atoms.maximized_horz || atom == session->atoms.maximized_vert;
+}
+
+static void
+observe_state_request(Session *session, const XClientMessageEvent *event)
+{
+    if (event->message_type != session->atoms.state || event->format != 32)
+        return;
+    long action = event->data.l[0];
+    if (action != NET_WM_STATE_REMOVE && action != NET_WM_STATE_TOGGLE)
+        return;
+    if (!is_temporary_state_atom(session, event->data.l[1]) &&
+        !is_temporary_state_atom(session, event->data.l[2]))
+        return;
+
+    /* Honor an explicit restore request even while the window is hidden. */
+    Client *client = find_client(session, event->window);
+    if (client) {
+        client->unmapped_at = 0;
+        if (client->restore_deferred) {
+            clear_deferred_restore(client);
+            settle_window_updates(session);
+        }
+    }
+}
+
 static Client *
 track_window(Session *session, Window xid)
 {
     Client *client = g_new0(Client, 1);
+    client->session = session;
     client->xid = xid;
     client->placed = !session->initialized;
     XWindowAttributes attributes;
     gdk_x11_display_error_trap_push(session->display);
     if (XGetWindowAttributes(session->xdisplay, xid, &attributes))
-        XSelectInput(session->xdisplay, xid, attributes.your_event_mask | PropertyChangeMask);
+        XSelectInput(session->xdisplay, xid,
+                     attributes.your_event_mask | PropertyChangeMask | StructureNotifyMask);
     gdk_x11_display_error_trap_pop_ignored(session->display);
     client->type = window_type(session, xid);
     client->state = window_state(session, xid);
@@ -252,7 +338,7 @@ track_window(Session *session, Window xid)
 }
 
 static GArray *
-snapshot(Session *session)
+snapshot(Session *session, guint current)
 {
     unsigned long count;
     gboolean missing;
@@ -269,12 +355,17 @@ snapshot(Session *session)
             client = track_window(session, ordered[i]);
         client->listed = TRUE;
         gboolean application = is_application(session, client);
+        gint workspace = is_desktop_or_panel(session, client) ? -1 : window_workspace(session, client->xid);
+        if (client->restore_deferred &&
+            (!application || !client->temporary || workspace < 0 ||
+             (workspace == (gint) current && !client->restore_delay)))
+            clear_deferred_restore(client);
         SpaceWindow row = {
             .xid = client->xid,
             .parent = client->parent,
-            .workspace = is_desktop_or_panel(session, client) ? -1 : window_workspace(session, client->xid),
+            .workspace = workspace,
             .new_window = application && !client->placed,
-            .temporary_mode = application && (client->state & TEMPORARY_MODE),
+            .temporary_mode = application && ((client->state & TEMPORARY_MODE) || client->restore_deferred),
             .return_to = client->return_to,
             .temporary = client->temporary,
         };
@@ -310,6 +401,8 @@ resync(Session *session, guint count)
     space_order_reset(session->order, count, &session->next_id);
     for (guint i = 0; i < session->clients->len; ++i) {
         Client *client = g_ptr_array_index(session->clients, i);
+        clear_deferred_restore(client);
+        client->unmapped_at = 0;
         client->placed = TRUE;
         client->return_to = 0;
         client->temporary = 0;
@@ -556,7 +649,7 @@ reconcile(gpointer data)
 
     if (session->placement_delay)
         return G_SOURCE_REMOVE;
-    g_autoptr(GArray) windows = snapshot(session);
+    g_autoptr(GArray) windows = snapshot(session, current);
     if (!windows || session->placement_delay)
         return G_SOURCE_REMOVE;
     if (!session->initialized) {
@@ -607,6 +700,10 @@ xevent_filter(GdkXEvent *raw, GdkEvent *event, gpointer data)
     (void) event;
     if (xevent->type == SelectionClear && xevent->xselectionclear.window == session->owner) {
         g_main_loop_quit(session->loop);
+    } else if (xevent->type == MapNotify || xevent->type == UnmapNotify) {
+        observe_window_visibility(session, xevent);
+    } else if (xevent->type == ClientMessage) {
+        observe_state_request(session, &xevent->xclient);
     } else if (xevent->type == PropertyNotify) {
         const XPropertyEvent *property = &xevent->xproperty;
         session->event_time = property->time;
@@ -632,6 +729,14 @@ xevent_filter(GdkXEvent *raw, GdkEvent *event, gpointer data)
             if (client) {
                 guint state = window_state(session, client->xid);
                 guint changed = state ^ client->state;
+                if (state & TEMPORARY_MODE) {
+                    clear_deferred_restore(client);
+                } else if ((changed & TEMPORARY_MODE) && client->unmapped_at &&
+                           g_get_monotonic_time() - client->unmapped_at <=
+                               VISIBILITY_SETTLE_MS * G_TIME_SPAN_MILLISECOND) {
+                    /* A hidden client can clear its state until it is mapped again. */
+                    client->restore_deferred = TRUE;
+                }
                 client->state = state;
                 /* Xfwm4 can publish maximize and fullscreen changes separately. */
                 if (changed & TEMPORARY_MODE)
@@ -778,11 +883,12 @@ main(int argc, char **argv)
     }
 
     session.loop = g_main_loop_new(NULL, FALSE);
-    session.clients = g_ptr_array_new_with_free_func(g_free);
+    session.clients = g_ptr_array_new_with_free_func(free_client);
     session.order = g_array_new(FALSE, FALSE, sizeof(SpaceId));
     XWindowAttributes root_attributes;
     XGetWindowAttributes(session.xdisplay, session.root, &root_attributes);
-    XSelectInput(session.xdisplay, session.root, root_attributes.your_event_mask | PropertyChangeMask);
+    XSelectInput(session.xdisplay, session.root,
+                 root_attributes.your_event_mask | PropertyChangeMask | SubstructureNotifyMask);
     gdk_window_add_filter(NULL, xevent_filter, &session);
 
     guint sigint = g_unix_signal_add(SIGINT, stop, &session);
