@@ -1,10 +1,6 @@
-#include "layout.h"
+#include "session.h"
 
 #include <X11/Xatom.h>
-#include <X11/Xutil.h>
-#include <gdk/gdkx.h>
-#include <glib-unix.h>
-#include <signal.h>
 
 enum {
     MAX_WORKSPACES = 4096,
@@ -18,42 +14,6 @@ enum {
     SKIP_PAGER = 1 << 2,
     TEMPORARY_MODE = MAXIMIZED | FULLSCREEN,
 };
-
-typedef enum {
-    IDLE,
-    GROWING,
-    MOVING,
-    SWITCHING,
-    SHRINKING,
-} Phase;
-
-typedef struct {
-    Atom number, current, active, clients, desktop, state, fullscreen, maximized_horz,
-         maximized_vert, skip_pager, type, normal, dock, desktop_type, wm_check, wm_name, utf8, owner;
-} Atoms;
-
-typedef struct {
-    GMainLoop *loop;
-    GdkDisplay *display;
-    Display *xdisplay;
-    Window root, owner, manager;
-    Time event_time;
-    Atoms atoms;
-    GPtrArray *clients;
-    GArray *order;
-    SpaceId next_id;
-    SpacePlan *plan;
-    Phase phase;
-    guint count_before_move;
-    guint current_before_move;
-    guint scheduled;
-    guint placement_delay;
-    guint deadline;
-    gboolean initialized;
-    gboolean fullscreen;
-    gboolean stopping;
-    int status;
-} Session;
 
 typedef struct {
     Session *session;
@@ -72,31 +32,6 @@ typedef struct {
 
 static gboolean reconcile(gpointer data);
 static void schedule(Session *session);
-
-static unsigned char *
-read_property(Session *session, Window window, Atom property, Atom type,
-              int format, long length, unsigned long *items, gboolean *missing)
-{
-    Atom actual_type;
-    int actual_format;
-    unsigned long remaining;
-    unsigned char *value = NULL;
-    gdk_x11_display_error_trap_push(session->display);
-    int status = XGetWindowProperty(session->xdisplay, window, property, 0, length,
-                                    False, type, &actual_type, &actual_format,
-                                    items, &remaining, &value);
-    int xerror = gdk_x11_display_error_trap_pop(session->display);
-    if (missing)
-        *missing = status == Success && !xerror && actual_type == None;
-    if (status == Success && !xerror && actual_type == type &&
-        actual_format == format && !remaining)
-        return value;
-
-    if (value)
-        XFree(value);
-    *items = 0;
-    return NULL;
-}
 
 static gulong
 read_number(Session *session, Window window, Atom property, Atom type, gulong fallback)
@@ -171,23 +106,6 @@ window_type(Session *session, Window window)
     return result;
 }
 
-static void
-send_request(Session *session, Window window, Atom type, long first, long second)
-{
-    XEvent event = {
-        .xclient = {
-            .type = ClientMessage,
-            .display = session->xdisplay,
-            .window = window,
-            .message_type = type,
-            .format = 32,
-            .data.l = { first, second, 0, 0, 0 },
-        },
-    };
-    XSendEvent(session->xdisplay, session->root, False,
-               SubstructureRedirectMask | SubstructureNotifyMask, &event);
-}
-
 static Client *
 find_client(Session *session, Window xid)
 {
@@ -214,10 +132,7 @@ is_application(Session *session, const Client *client)
 static void
 refresh_parent(Session *session, Client *client)
 {
-    Window parent = None;
-    gdk_x11_display_error_trap_push(session->display);
-    XGetTransientForHint(session->xdisplay, client->xid, &parent);
-    gdk_x11_display_error_trap_pop_ignored(session->display);
+    Window parent = transient_parent(session, client->xid);
     client->parent = parent != session->root && parent != client->xid ? parent : None;
 }
 
@@ -233,8 +148,9 @@ window_updates_ready(gpointer data)
 static void
 settle_window_updates(Session *session)
 {
-    if (!session->placement_delay)
-        session->placement_delay = g_timeout_add(WINDOW_SETTLE_MS, window_updates_ready, session);
+    /* A previous window's deadline may be just about to expire. */
+    g_clear_handle_id(&session->placement_delay, g_source_remove);
+    session->placement_delay = g_timeout_add(WINDOW_SETTLE_MS, window_updates_ready, session);
 }
 
 static void
@@ -321,12 +237,7 @@ track_window(Session *session, Window xid)
     client->session = session;
     client->xid = xid;
     client->placed = !session->initialized;
-    XWindowAttributes attributes;
-    gdk_x11_display_error_trap_push(session->display);
-    if (XGetWindowAttributes(session->xdisplay, xid, &attributes))
-        XSelectInput(session->xdisplay, xid,
-                     attributes.your_event_mask | PropertyChangeMask | StructureNotifyMask);
-    gdk_x11_display_error_trap_pop_ignored(session->display);
+    watch_window(session, xid);
     client->type = window_type(session, xid);
     client->state = window_state(session, xid);
     refresh_parent(session, client);
@@ -338,14 +249,17 @@ track_window(Session *session, Window xid)
 }
 
 static GArray *
-snapshot(Session *session, guint current)
+snapshot(Session *session)
 {
     unsigned long count;
     gboolean missing;
     unsigned char *value = read_property(session, session->root, session->atoms.clients,
                                          XA_WINDOW, 32, 65536, &count, &missing);
-    if (!value && !missing)
-        return NULL;
+    if (!value) {
+        if (!missing)
+            return NULL;
+        count = 0; /* Xfwm4 removes the property when the last window closes. */
+    }
     GArray *windows = g_array_sized_new(FALSE, FALSE, sizeof(SpaceWindow), count);
     Window *ordered = (Window *) value;
     /* Xfwm4 can publish a managed window before it appears in the stacking list. */
@@ -356,9 +270,8 @@ snapshot(Session *session, guint current)
         client->listed = TRUE;
         gboolean application = is_application(session, client);
         gint workspace = is_desktop_or_panel(session, client) ? -1 : window_workspace(session, client->xid);
-        if (client->restore_deferred &&
-            (!application || !client->temporary || workspace < 0 ||
-             (workspace == (gint) current && !client->restore_delay)))
+        /* Even on the selected desktop a minimized client can still be unmapped. */
+        if (client->restore_deferred && (!application || !client->temporary || workspace < 0))
             clear_deferred_restore(client);
         SpaceWindow row = {
             .xid = client->xid,
@@ -395,18 +308,42 @@ clear_plan(Session *session)
 }
 
 static void
+record_moves(Session *session)
+{
+    SpacePlan *plan = session->plan;
+    for (guint i = 0; i < plan->placements->len; ++i) {
+        const SpacePlacement *placement = &g_array_index(plan->placements, SpacePlacement, i);
+        Client *client = find_client(session, placement->xid);
+        if (client) {
+            client->placed = placement->to >= 0 || client->placed;
+            client->return_to = placement->return_to;
+            client->temporary = placement->temporary;
+        }
+    }
+    g_array_unref(session->order);
+    session->order = g_array_ref(plan->order);
+}
+
+static void
 resync(Session *session, guint count)
 {
-    clear_plan(session);
-    space_order_reset(session->order, count, &session->next_id);
-    for (guint i = 0; i < session->clients->len; ++i) {
-        Client *client = g_ptr_array_index(session->clients, i);
-        clear_deferred_restore(client);
-        client->unmapped_at = 0;
-        client->placed = TRUE;
-        client->return_to = 0;
-        client->temporary = 0;
+    /* A lost switch or shrink acknowledgement does not undo confirmed moves. */
+    if (session->phase == SWITCHING || session->phase == SHRINKING) {
+        record_moves(session);
+    } else if (session->phase == MOVING) {
+        /* Preserve the original home of windows entering isolation, even if
+         * only part of the batch completed or a reply arrives late. */
+        GArray *placements = session->plan->placements;
+        for (guint i = 0; i < placements->len; ++i) {
+            const SpacePlacement *p = &g_array_index(placements, SpacePlacement, i);
+            Client *client = find_client(session, p->xid);
+            if (client && p->temporary && !client->temporary)
+                client->return_to = p->return_to;
+        }
     }
+    if (count)
+        space_order_resize(session->order, count, &session->next_id);
+    clear_plan(session);
     if (session->stopping)
         g_main_loop_quit(session->loop);
 }
@@ -433,25 +370,14 @@ wait_for(Session *session, Phase phase)
     if (session->deadline)
         g_source_remove(session->deadline);
     session->deadline = g_timeout_add(REPLY_TIMEOUT_MS, reply_timed_out, session);
-    XFlush(session->xdisplay);
+    flush_requests(session);
 }
 
 static void
 commit_plan(Session *session, guint count)
 {
-    SpacePlan *plan = session->plan;
     gboolean changed = session->phase != IDLE;
-    for (guint i = 0; i < plan->placements->len; ++i) {
-        const SpacePlacement *placement = &g_array_index(plan->placements, SpacePlacement, i);
-        Client *client = find_client(session, placement->xid);
-        if (client) {
-            client->placed = placement->to >= 0 || client->placed;
-            client->return_to = placement->return_to;
-            client->temporary = placement->temporary;
-        }
-    }
-    g_array_unref(session->order);
-    session->order = g_array_ref(plan->order);
+    record_moves(session);
     space_order_resize(session->order, count, &session->next_id);
     clear_plan(session);
     if (session->stopping)
@@ -498,7 +424,7 @@ finish_moves(Session *session, guint count, guint current, gboolean followed)
         send_request(session, session->root, session->atoms.number, plan->order->len, 0);
         wait_for(session, SHRINKING);
     } else {
-        XFlush(session->xdisplay);
+        flush_requests(session);
         commit_plan(session, count);
     }
 }
@@ -541,9 +467,9 @@ request_moves(Session *session, guint count, guint current)
         plan->active = (gint) MIN(current, plan->order->len - 1);
         plan->restore_focus = None;
         if (current < session->order->len) {
-            SpaceId id = g_array_index(session->order, SpaceId, current);
+            SpaceId id = g_array_index(session->order, Space, current).id;
             for (guint i = 0; i < plan->order->len; ++i) {
-                if (g_array_index(plan->order, SpaceId, i) == id) {
+                if (g_array_index(plan->order, Space, i).id == id) {
                     plan->active = (gint) i;
                     break;
                 }
@@ -649,7 +575,7 @@ reconcile(gpointer data)
 
     if (session->placement_delay)
         return G_SOURCE_REMOVE;
-    g_autoptr(GArray) windows = snapshot(session, current);
+    g_autoptr(GArray) windows = snapshot(session);
     if (!windows || session->placement_delay)
         return G_SOURCE_REMOVE;
     if (!session->initialized) {
@@ -692,12 +618,36 @@ schedule(Session *session)
         session->scheduled = g_idle_add_full(G_PRIORITY_LOW, reconcile_idle, session, NULL);
 }
 
-static GdkFilterReturn
-xevent_filter(GdkXEvent *raw, GdkEvent *event, gpointer data)
+gboolean
+session_check_manager(Session *session, gboolean required)
 {
-    Session *session = data;
-    XEvent *xevent = raw;
-    (void) event;
+    Window manager = read_number(session, session->root, session->atoms.wm_check, XA_WINDOW, None);
+    return manager ? is_xfwm4(session, manager) : !required;
+}
+
+void
+session_start(Session *session)
+{
+    session->loop = g_main_loop_new(NULL, FALSE);
+    session->clients = g_ptr_array_new_with_free_func(free_client);
+    session->order = g_array_new(FALSE, FALSE, sizeof(Space));
+    schedule(session);
+}
+
+void
+session_clear(Session *session)
+{
+    g_clear_handle_id(&session->scheduled, g_source_remove);
+    g_clear_handle_id(&session->placement_delay, g_source_remove);
+    clear_plan(session);
+    g_ptr_array_unref(session->clients);
+    g_array_unref(session->order);
+    g_main_loop_unref(session->loop);
+}
+
+void
+session_handle_event(Session *session, const XEvent *xevent)
+{
     if (xevent->type == SelectionClear && xevent->xselectionclear.window == session->owner) {
         g_main_loop_quit(session->loop);
     } else if (xevent->type == MapNotify || xevent->type == UnmapNotify) {
@@ -746,168 +696,10 @@ xevent_filter(GdkXEvent *raw, GdkEvent *event, gpointer data)
             }
         } else if (property->atom == session->atoms.desktop) {
             Client *client = find_client(session, property->window);
-            if (session->plan || (client && (client->temporary || (client->state & TEMPORARY_MODE))))
+            /* The first _NET_WM_DESKTOP can arrive after the initial snapshot. */
+            if (session->plan || (client && (!client->placed || client->temporary ||
+                                             (client->state & TEMPORARY_MODE))))
                 schedule(session);
         }
     }
-    return GDK_FILTER_CONTINUE;
-}
-
-static gboolean
-stop(gpointer data)
-{
-    Session *session = data;
-    session->stopping = TRUE;
-    if (!session->plan)
-        g_main_loop_quit(session->loop);
-    return G_SOURCE_CONTINUE;
-}
-
-static Atoms
-intern_atoms(Display *display, int screen)
-{
-    g_autofree gchar *selection = g_strdup_printf("_XFCE_SPACES_S%d", screen);
-    return (Atoms) {
-        .number = XInternAtom(display, "_NET_NUMBER_OF_DESKTOPS", False),
-        .current = XInternAtom(display, "_NET_CURRENT_DESKTOP", False),
-        .active = XInternAtom(display, "_NET_ACTIVE_WINDOW", False),
-        .clients = XInternAtom(display, "_NET_CLIENT_LIST", False),
-        .desktop = XInternAtom(display, "_NET_WM_DESKTOP", False),
-        .state = XInternAtom(display, "_NET_WM_STATE", False),
-        .fullscreen = XInternAtom(display, "_NET_WM_STATE_FULLSCREEN", False),
-        .maximized_horz = XInternAtom(display, "_NET_WM_STATE_MAXIMIZED_HORZ", False),
-        .maximized_vert = XInternAtom(display, "_NET_WM_STATE_MAXIMIZED_VERT", False),
-        .skip_pager = XInternAtom(display, "_NET_WM_STATE_SKIP_PAGER", False),
-        .type = XInternAtom(display, "_NET_WM_WINDOW_TYPE", False),
-        .normal = XInternAtom(display, "_NET_WM_WINDOW_TYPE_NORMAL", False),
-        .dock = XInternAtom(display, "_NET_WM_WINDOW_TYPE_DOCK", False),
-        .desktop_type = XInternAtom(display, "_NET_WM_WINDOW_TYPE_DESKTOP", False),
-        .wm_check = XInternAtom(display, "_NET_SUPPORTING_WM_CHECK", False),
-        .wm_name = XInternAtom(display, "_NET_WM_NAME", False),
-        .utf8 = XInternAtom(display, "UTF8_STRING", False),
-        .owner = XInternAtom(display, selection, False),
-    };
-}
-
-static gboolean
-claim_selection(Session *session)
-{
-    /* Keep the ownership check and acquisition atomic across concurrent starts. */
-    XGrabServer(session->xdisplay);
-    if (XGetSelectionOwner(session->xdisplay, session->atoms.owner) == None) {
-        session->owner = XCreateSimpleWindow(session->xdisplay, session->root, 0, 0, 1, 1, 0, 0, 0);
-        XSetSelectionOwner(session->xdisplay, session->atoms.owner, session->owner, CurrentTime);
-    }
-    XUngrabServer(session->xdisplay);
-    XFlush(session->xdisplay);
-    return session->owner != None;
-}
-
-static gboolean
-read_config(const gchar *path, gboolean optional, gboolean *fullscreen, GError **error)
-{
-    g_autoptr(GKeyFile) config = g_key_file_new();
-    g_autoptr(GError) load_error = NULL;
-    if (!g_key_file_load_from_file(config, path, G_KEY_FILE_NONE, &load_error)) {
-        if (optional && g_error_matches(load_error, G_FILE_ERROR, G_FILE_ERROR_NOENT))
-            return TRUE;
-        g_propagate_error(error, g_steal_pointer(&load_error));
-        return FALSE;
-    }
-    if (g_key_file_has_key(config, "workspaces", "fullscreen", NULL)) {
-        gboolean enabled = g_key_file_get_boolean(config, "workspaces", "fullscreen", &load_error);
-        if (load_error) {
-            g_propagate_error(error, g_steal_pointer(&load_error));
-            return FALSE;
-        }
-        *fullscreen = enabled;
-    }
-    return TRUE;
-}
-
-int
-main(int argc, char **argv)
-{
-    gboolean check = FALSE;
-    gboolean version = FALSE;
-    g_autofree gchar *config_path = NULL;
-    g_autoptr(GError) error = NULL;
-    GOptionEntry options[] = {
-        { "check", 0, 0, G_OPTION_ARG_NONE, &check, "Check the configuration and Xfwm4 session", NULL },
-        { "config", 0, 0, G_OPTION_ARG_FILENAME, &config_path, "Use the specified configuration", "FILE" },
-        { "version", 0, 0, G_OPTION_ARG_NONE, &version, "Print the version", NULL },
-        { NULL, 0, 0, 0, NULL, NULL, NULL },
-    };
-    g_autoptr(GOptionContext) context = g_option_context_new("- dynamic workspaces for Xfwm4");
-    g_option_context_add_main_entries(context, options, NULL);
-    if (!g_option_context_parse(context, &argc, &argv, &error) || argc != 1) {
-        g_printerr("xfce-spaces: %s\n", error ? error->message : "unexpected positional argument");
-        return 1;
-    }
-    if (version) {
-        g_print("xfce-spaces 0.1.6\n");
-        return 0;
-    }
-    gboolean optional_config = !config_path;
-    if (!config_path)
-        config_path = g_build_filename(g_get_user_config_dir(), "xfce-spaces", "config.ini", NULL);
-    Session session = { .fullscreen = TRUE };
-    if (!read_config(config_path, optional_config, &session.fullscreen, &error)) {
-        g_printerr("xfce-spaces: %s: %s\n", config_path, error->message);
-        return 1;
-    }
-    gdk_set_allowed_backends("x11");
-    if (!gdk_init_check(NULL, NULL) || !GDK_IS_X11_DISPLAY(gdk_display_get_default())) {
-        g_printerr("xfce-spaces: could not connect to an X11 display\n");
-        return 1;
-    }
-
-    session.display = gdk_display_get_default();
-    session.xdisplay = gdk_x11_display_get_xdisplay(session.display);
-    int screen_number = DefaultScreen(session.xdisplay);
-    session.root = RootWindow(session.xdisplay, screen_number);
-    session.atoms = intern_atoms(session.xdisplay, screen_number);
-
-    Window manager = read_number(&session, session.root, session.atoms.wm_check, XA_WINDOW, None);
-    if ((manager && !is_xfwm4(&session, manager)) || (!manager && check)) {
-        g_printerr("xfce-spaces: Xfwm4 is not running on this X11 screen\n");
-        return 1;
-    }
-    if (check) {
-        g_print("Xfwm4 / X11. Fullscreen workspaces: %s.\n", session.fullscreen ? "on" : "off");
-        return 0;
-    }
-    if (!claim_selection(&session)) {
-        g_message("xfce-spaces is already running on this X11 screen");
-        return 0;
-    }
-
-    session.loop = g_main_loop_new(NULL, FALSE);
-    session.clients = g_ptr_array_new_with_free_func(free_client);
-    session.order = g_array_new(FALSE, FALSE, sizeof(SpaceId));
-    XWindowAttributes root_attributes;
-    XGetWindowAttributes(session.xdisplay, session.root, &root_attributes);
-    XSelectInput(session.xdisplay, session.root,
-                 root_attributes.your_event_mask | PropertyChangeMask | SubstructureNotifyMask);
-    gdk_window_add_filter(NULL, xevent_filter, &session);
-
-    guint sigint = g_unix_signal_add(SIGINT, stop, &session);
-    guint sigterm = g_unix_signal_add(SIGTERM, stop, &session);
-    schedule(&session);
-    g_main_loop_run(session.loop);
-
-    g_source_remove(sigint);
-    g_source_remove(sigterm);
-    if (session.scheduled)
-        g_source_remove(session.scheduled);
-    if (session.placement_delay)
-        g_source_remove(session.placement_delay);
-    clear_plan(&session);
-    gdk_window_remove_filter(NULL, xevent_filter, &session);
-    g_ptr_array_unref(session.clients);
-    g_array_unref(session.order);
-    g_main_loop_unref(session.loop);
-    XDestroyWindow(session.xdisplay, session.owner);
-    XFlush(session.xdisplay);
-    return session.status;
 }

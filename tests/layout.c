@@ -13,7 +13,7 @@ plan(const GArray *order, SpaceId *next, const SpaceWindow *windows, guint count
 static GArray *
 order_new(guint count, SpaceId *next)
 {
-    GArray *order = g_array_new(FALSE, FALSE, sizeof(SpaceId));
+    GArray *order = g_array_new(FALSE, FALSE, sizeof(Space));
     space_order_reset(order, count, next);
     return order;
 }
@@ -34,8 +34,8 @@ static void
 assert_permanent_order(const SpacePlan *result, const GArray *before)
 {
     for (guint i = 0; i < PERMANENT_WORKSPACES; ++i)
-        g_assert_cmpuint(g_array_index(result->order, SpaceId, i), ==,
-                         g_array_index(before, SpaceId, i));
+        g_assert_cmpuint(g_array_index(result->order, Space, i).id, ==,
+                         g_array_index(before, Space, i).id);
 }
 
 static void
@@ -100,7 +100,7 @@ temporary_mode_round_trip(void)
     assert_placement(entered, 1, 1);
     assert_placement(entered, 2, 2);
     SpacePlacement enlarged = placement(entered, 0);
-    g_assert_cmpuint(enlarged.return_to, ==, g_array_index(order, SpaceId, 0));
+    g_assert_cmpuint(enlarged.return_to, ==, g_array_index(order, Space, 0).id);
 
     windows[0].workspace = 2;
     windows[0].return_to = enlarged.return_to;
@@ -131,13 +131,17 @@ static void
 open_while_on_temporary_desktop(void)
 {
     SpaceId next = 0;
-    g_autoptr(GArray) order = order_new(3, &next);
+    g_autoptr(GArray) order = order_new(2, &next);
+    const SpaceWindow owner = { .xid = 20, .workspace = 0, .temporary_mode = TRUE };
+    SpacePlan *entered = plan(order, &next, &owner, 1, 0, 20);
+    SpacePlacement enlarged = placement(entered, 0);
     const SpaceWindow windows[] = {
-        { .xid = 20, .workspace = 2, .temporary_mode = TRUE, .return_to = 1, .temporary = 3 },
+        { .xid = 20, .workspace = 2, .temporary_mode = TRUE,
+          .return_to = enlarged.return_to, .temporary = enlarged.temporary },
         { .xid = 21, .workspace = 2, .new_window = TRUE },
         { .xid = 22, .workspace = 2 },
     };
-    SpacePlan *result = plan(order, &next, windows, G_N_ELEMENTS(windows), 2, 21);
+    SpacePlan *result = plan(entered->order, &next, windows, G_N_ELEMENTS(windows), 2, 21);
     g_assert_cmpuint(result->order->len, ==, 3);
     assert_permanent_order(result, order);
     assert_placement(result, 0, 2);
@@ -146,6 +150,7 @@ open_while_on_temporary_desktop(void)
     g_assert_cmpint(result->active, ==, 0);
     g_assert_cmpuint(result->restore_focus, ==, 21);
     space_plan_free(result);
+    space_plan_free(entered);
 }
 
 static void
@@ -161,8 +166,8 @@ reorder_and_restore_temporary_desktop(void)
     };
     SpacePlan *reordered = plan(order, &next, windows, G_N_ELEMENTS(windows), 2, 0);
     g_assert_cmpuint(reordered->order->len, ==, 3);
-    g_assert_cmpuint(g_array_index(reordered->order, SpaceId, 1), ==, 3);
-    g_assert_cmpuint(g_array_index(reordered->order, SpaceId, 2), ==, 2);
+    g_assert_cmpuint(g_array_index(reordered->order, Space, 1).id, ==, 3);
+    g_assert_cmpuint(g_array_index(reordered->order, Space, 2).id, ==, 2);
     g_assert_cmpint(reordered->active, ==, 1);
     assert_placement(reordered, 0, 0);
     assert_placement(reordered, 1, 2);
@@ -207,7 +212,7 @@ compact_only_temporary_desktops(void)
     SpacePlan *result = plan(order, &next, windows, G_N_ELEMENTS(windows), 3, 4);
     g_assert_cmpuint(result->order->len, ==, 3);
     assert_permanent_order(result, order);
-    g_assert_cmpuint(g_array_index(result->order, SpaceId, 2), ==, 4);
+    g_assert_cmpuint(g_array_index(result->order, Space, 2).id, ==, 4);
     assert_placement(result, 0, 0);
     assert_placement(result, 1, 2);
     assert_placement(result, 2, -1);

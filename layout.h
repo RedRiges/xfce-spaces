@@ -8,6 +8,12 @@ typedef guint SpaceId;
 
 enum { PERMANENT_WORKSPACES = 2 };
 
+/* Keep the home with the desk until it is removed, even if its owner closes. */
+typedef struct {
+    SpaceId id;
+    SpaceId home;
+} Space;
+
 typedef struct {
     gulong xid;
     gulong parent;
